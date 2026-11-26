@@ -9,6 +9,8 @@ import { assertSupportedRange, isRegistryRange, normalizeRange } from './version
 import { readOverrides, type Overrides } from './overrides';
 import { logWarn } from './logger';
 import { displayPath, type Lockfile } from './lockfile';
+import { isWorkspaceRange, resolveRequestedRange } from './workspace-protocol';
+import type { Workspace } from './workspace';
 
 export interface ResolvedPackages {
   packages: PackageSpec[];
@@ -87,16 +89,22 @@ function createMainLookup(
   };
 }
 
-function toPackage(name: string, version: string): PackageSpec {
-  assertSupportedRange(name, version);
-  return { name, version: normalizeRange(version) };
+/** A `workspace:` range is resolved to the workspace package it refers to, if pici runs in one. */
+function toPackage(name: string, version: string, workspace?: Workspace): PackageSpec {
+  const range =
+    workspace && isWorkspaceRange(version)
+      ? resolveRequestedRange(name, version, workspace)
+      : version;
+  assertSupportedRange(name, range);
+  return { name, version: normalizeRange(range) };
 }
 
 export function resolveFromCustomFile(
   customFile: string = DEFAULT_CUSTOM_FILE,
   fields: readonly string[] = DEFAULT_FIELDS,
   lockfile: Lockfile | null = null,
-  overridesFile: string = MAIN_PACKAGE_FILE
+  overridesFile: string = MAIN_PACKAGE_FILE,
+  workspace?: Workspace
 ): ResolvedPackages {
   const customPath = path.resolve(customFile);
   const customPackage = readJsonFile<CustomPackageJson>(customPath);
@@ -108,7 +116,7 @@ export function resolveFromCustomFile(
     assertValidPackageName(name);
     const version = customVersion.trim() || main.find(name);
     if (version) {
-      result.packages.push(toPackage(name, version));
+      result.packages.push(toPackage(name, version, workspace));
     } else {
       result.skipped.push(name);
     }
@@ -125,7 +133,8 @@ export function resolveFromNames(
   specs: readonly string[],
   fields: readonly string[] = DEFAULT_FIELDS,
   lockfile: Lockfile | null = null,
-  overridesFile: string = MAIN_PACKAGE_FILE
+  overridesFile: string = MAIN_PACKAGE_FILE,
+  workspace?: Workspace
 ): PackageSpec[] {
   const parsed = specs.map(parsePackageSpec);
   const main = createMainLookup(fields, lockfile, overridesFile);
@@ -135,7 +144,7 @@ export function resolveFromNames(
   for (const { name, version } of parsed) {
     const found = version || main.find(name);
     if (found) {
-      resolved.set(name, toPackage(name, found));
+      resolved.set(name, toPackage(name, found, workspace));
     } else {
       missing.push(name);
     }

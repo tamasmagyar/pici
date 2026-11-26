@@ -29,6 +29,7 @@ import { findWorkspace, type Workspace } from './workspace';
 import type { PackageJson, PackageSpec } from './types';
 import { readRegistrySettings, type RegistrySettings } from './yarnrc';
 import { createNpmConfig, type NpmConfig } from './npm-config';
+import { readWorkspacePackages, rewriteWorkspaceRanges } from './workspace-protocol';
 
 export const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
@@ -148,7 +149,43 @@ interface TemporaryPackages {
   stub: Record<string, unknown>;
   /** In a workspace member, the root's package.json as npm is to see it. */
   rootStub?: Record<string, unknown>;
+  /** Other package.json files of the workspace that npm is to see rewritten, by path. */
+  rewritten: Map<string, Record<string, unknown>>;
+  /** Every package.json whose `workspace:` ranges were rewritten, the root's included. */
+  rewrittenFiles: string[];
   kept: InstalledPackages;
+}
+
+/**
+ * npm reads the package.json of every workspace member, and of every package it links, and
+ * fails on any `workspace:` range. Those of the root and of members other than the project are
+ * rewritten. In a member, as Yarn would publish them: npm links the workspace packages that
+ * satisfy them. In the root, npm does not see a workspace, since its stub has no `workspaces`,
+ * so they become `file:` ranges, which npm links too.
+ */
+function rewriteWorkspace(workspace: Workspace): Map<string, Record<string, unknown>> {
+  const packages = readWorkspacePackages(workspace);
+  const rewritten = new Map<string, Record<string, unknown>>();
+  for (const dir of workspace.dirs) {
+    if (dir === workspace.project) {
+      continue;
+    }
+    const file = path.join(dir, MAIN_PACKAGE_FILE);
+    let manifest: PackageJson;
+    try {
+      manifest = readJsonFile<PackageJson>(file);
+    } catch {
+      continue; // Missing or broken: npm decides what to make of it.
+    }
+    const copy = rewriteWorkspaceRanges(manifest, dir, packages, {
+      root: workspace.root,
+      asFile: !workspace.member,
+    });
+    if (copy) {
+      rewritten.set(file, copy);
+    }
+  }
+  return rewritten;
 }
 
 /**
@@ -198,6 +235,8 @@ function createTemporaryPackages(
   // npm links a member without a name under the name of its folder, so it stays nameless.
   const nameless = workspace.member !== '' && name === '';
 
+  const rewritten = rewriteWorkspace(workspace);
+  const rewrittenFiles = [...rewritten.keys()];
   const stub = {
     ...(nameless ? {} : { name: keepName ? name : TEMP_PACKAGE_NAME }),
     version: typeof main.version === 'string' ? main.version : '1.0.0',
@@ -207,12 +246,14 @@ function createTemporaryPackages(
     ...(workspace.member ? {} : withOverrides(overrides)),
   };
   if (!workspace.member) {
-    return { stub, kept };
+    return { stub, rewritten, rewrittenFiles, kept };
   }
 
-  const { overrides: _overrides, ...rest } = root;
+  const rootFile = path.join(workspace.root, MAIN_PACKAGE_FILE);
+  const { overrides: _overrides, ...rest } = rewritten.get(rootFile) || root;
+  rewritten.delete(rootFile);
   const rootStub = { ...rest, [TEMP_MARKER]: true, ...withOverrides(overrides) };
-  return { stub, rootStub, kept };
+  return { stub, rootStub, rewritten, rewrittenFiles, kept };
 }
 
 const toJson = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
@@ -268,7 +309,7 @@ export async function installPackages(
   const workspace = options.workspace || findWorkspace();
   // Read before the lock file is swapped for one that would look like Yarn 1's.
   const registry = readRegistrySettings();
-  const { stub, rootStub, kept } = createTemporaryPackages(
+  const { stub, rootStub, rewritten, rewrittenFiles, kept } = createTemporaryPackages(
     packages,
     lockfile,
     readInstalledPackages(workspace),
@@ -278,6 +319,9 @@ export async function installPackages(
   const temporary = new Map([[path.join(workspace.project, MAIN_PACKAGE_FILE), toJson(stub)]]);
   if (rootStub) {
     temporary.set(path.join(workspace.root, MAIN_PACKAGE_FILE), toJson(rootStub));
+  }
+  for (const [file, manifest] of rewritten) {
+    temporary.set(file, toJson({ ...manifest, [TEMP_MARKER]: true }));
   }
   if (lockfile?.render) {
     temporary.set(path.join(workspace.root, lockfile.file), lockfile.render(stub, kept));
@@ -299,6 +343,9 @@ export async function installPackages(
         backups.push(stashFile(path.join(dir, file)));
       }
     }
+    for (const file of rewritten.keys()) {
+      backups.push(stashFile(file));
+    }
 
     for (const file of temporary.keys()) {
       fs.renameSync(`${file}${TEMP_SUFFIX}`, file);
@@ -316,6 +363,10 @@ export async function installPackages(
     }
     if (workspace.member) {
       logInfo(`Installing into the workspace root at ${displayPath(workspace.root)}`);
+    }
+    if (rewrittenFiles.length > 0) {
+      const files = rewrittenFiles.map(displayPath).sort().join(', ');
+      logInfo(`npm sees the workspace: ranges in ${files} rewritten.`);
     }
     const keptCount = Object.keys(kept).length;
     if (keptCount > 0) {

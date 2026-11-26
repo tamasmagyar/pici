@@ -1,6 +1,9 @@
 import { PiciError } from './errors';
 
-/** Protocols that npm cannot install: they only mean something to Yarn or pnpm. */
+/**
+ * Protocols that npm cannot install: they only mean something to Yarn or pnpm. In a workspace,
+ * `workspace:` is resolved to the member it names before this is checked.
+ */
 const UNSUPPORTED = /^(workspace|catalog|patch|portal|link|exec|jsr):/;
 
 /** Yarn 2+ allows `npm:^1.0.0`, which npm would read as an alias. Real aliases are kept. */

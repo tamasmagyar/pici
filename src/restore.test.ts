@@ -124,6 +124,47 @@ describe('restoreBackups', () => {
     expect(context.project.exists('packages/app/package.json.pici.temp')).toBe(false);
   });
 
+  it.each([
+    ['the root', ''],
+    ['the member', 'packages/app'],
+    ['another member', 'packages/b'],
+  ])('restores members whose workspace: ranges were rewritten, from %s', (_label, dir) => {
+    const root = { workspaces: ['packages/*'] };
+    const b = '{"name": "b", "dependencies": {"c": "workspace:^"}}';
+    leaveBehind({
+      'package.json': { ...root, piciTemp: true },
+      'package.json.pici.backup': root,
+      'packages/app/package.json': STUB,
+      'packages/app/package.json.pici.backup': 'app',
+      'packages/b/package.json': { name: 'b', dependencies: { c: '^2.0.0' }, piciTemp: true },
+      'packages/b/package.json.pici.backup': b,
+      'packages/c/package.json.pici.temp': 'temp',
+      'packages/c/package.json': '{"name": "c", "version": "2.0.0"}',
+    });
+    process.chdir(dir || '.');
+
+    expect(restoreBackups()).toHaveLength(3);
+    expect(context.project.read('packages/b/package.json')).toBe(b);
+    expect(context.project.read('packages/app/package.json')).toBe('app');
+    expect(context.project.exists('packages/b/package.json.pici.backup')).toBe(false);
+    expect(context.project.exists('packages/c/package.json.pici.temp')).toBe(false);
+    expect(findLeftoverBackups()).toEqual([]);
+  });
+
+  it('changes nothing if a rewritten member was edited since', () => {
+    leaveBehind({
+      'package.json': { workspaces: ['packages/*'] },
+      'packages/app/package.json': STUB,
+      'packages/app/package.json.pici.backup': 'app',
+      'packages/b/package.json': { name: 'b', dependencies: { c: '^2.0.0' } },
+      'packages/b/package.json.pici.backup': 'b',
+    });
+    const before = context.project.snapshot();
+    expect(() => restoreBackups()).toThrow(conflict);
+    expect(context.project.snapshot()).toEqual(before);
+    expect(context.project.read('packages/b/package.json.pici.backup')).toBe('b');
+  });
+
   it('takes the lock of the workspace root', () => {
     leaveBehind({
       'package.json': { workspaces: ['packages/*'] },

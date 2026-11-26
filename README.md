@@ -7,7 +7,7 @@ Minimal CLI to install a subset of dependencies from your main `package.json`.
 
 Install only the dependencies you need from your main `package.json`, saving time and disk space. Perfect for monorepos, microservices, CI/CD, or when you only need a few tools.
 
-**How it works:** Temporarily replaces `package.json` with a minimal one containing only the packages you want, runs `npm install`, then puts your original files back. `pnpm-lock.yaml` is only read. `package.json`, `package-lock.json`, `npm-shrinkwrap.json` and `yarn.lock` are restored byte for byte whether the install succeeds, fails, or is interrupted (Ctrl+C, SIGTERM). In a [workspace member](#workspaces-monorepos), so are those of the workspace root.
+**How it works:** Temporarily replaces `package.json` with a minimal one containing only the packages you want, runs `npm install`, then puts your original files back. `pnpm-lock.yaml` is only read. `package.json`, `package-lock.json`, `npm-shrinkwrap.json` and `yarn.lock` are restored byte for byte whether the install succeeds, fails, or is interrupted (Ctrl+C, SIGTERM). In a [workspace](#workspaces-monorepos), so are those of the workspace root, and the `package.json` of every member whose `workspace:` ranges npm is shown rewritten.
 
 > **Note:** If pici itself is killed outright (SIGKILL, power loss), your originals are kept as `*.pici.backup`. Run `pici restore` to put them back. pici refuses to install until you do.
 
@@ -120,7 +120,7 @@ Versions come from your lock file when there is one, so installs are reproducibl
 - With a `yarn.lock`, transitive versions are pinned when `node_modules` is empty; otherwise npm keeps what is already installed if it fits.
 - `pnpm-lock.yaml` is used if `packageManager` in `package.json` names pnpm, and otherwise only when there is no npm or Yarn lock. It records versions but not the ranges they were chosen for, so pici passes them to npm as `overrides` keyed by version (`"ms@2.1.3": "2.1.3"`), which npm applies only where a range allows that version. Where the lock has several versions of a package, npm gets the newest one that fits. Prerelease versions, aliases, and git, file and link dependencies are not pinned. Overrides in `pnpm-workspace.yaml` are not read. npm often cannot install into a `node_modules` that pnpm created, so start from a fresh checkout.
 - Packages already in `node_modules`, including links to workspace members, stay as they are, so pici can run several times in a row.
-- `workspace:`, `catalog:` and other versions npm does not understand are reported as errors.
+- `catalog:`, `patch:`, `portal:`, `link:` and other versions npm does not understand are reported as errors. So is `workspace:`, except in a workspace; see [below](#workspaces-monorepos).
 
 ### Pass options to npm
 
@@ -156,8 +156,26 @@ pici install lib
 - While npm runs, the root's `package.json` and lock files are swapped as well, and restored byte for byte like the member's. `pici restore` works from the root or from any member, and only one pici run per workspace can be active at a time.
 - The root is found as npm finds it: the nearest parent folder whose `workspaces` (an array, or Yarn's `{ "packages": [...] }`) include the member. Patterns may use `*`, `?`, `**` and `!` exclusions; braces and character classes are not supported.
 - npm reads the root's `.npmrc`, not the member's.
-- If any member has a version npm does not understand, such as `workspace:^` (Yarn 2+, pnpm), npm cannot install anything in that workspace and pici fails with `NPM_FAILED`.
+- `workspace:` ranges (Yarn 2+) work, although npm does not understand them; see below.
 - Run in the workspace root itself, pici installs into the root like in any other project, keeping the links to members already in `node_modules`.
+- Workspaces that only `pnpm-workspace.yaml` declares are not recognised.
+
+#### `workspace:` ranges
+
+npm fails on a whole workspace if any `package.json` in it has a `workspace:` range. While npm runs, pici therefore shows it a copy of each such `package.json`, the root's and every member's, with the ranges rewritten as Yarn publishes them:
+
+| Range | Becomes, for a member at version `2.0.0` |
+| --- | --- |
+| `workspace:*` | `2.0.0` |
+| `workspace:^`, `workspace:~` | `^2.0.0`, `~2.0.0` |
+| `workspace:^2.0.0` and other ranges | `^2.0.0` |
+| `workspace:../utils`, `workspace:packages/utils` | `2.0.0`, the version of the member at that path: relative to the `package.json`, else to the root |
+
+npm then links each member whose version satisfies the range, as Yarn does. Run in the root, pici shows npm `file:` paths to the members instead (`file:../utils`), since npm does not see a workspace there. The originals are restored byte for byte like the other files, and `pici restore` covers them.
+
+A package you ask for that is declared with a `workspace:` range installs that member: in `packages/app`, `pici install @my/utils` installs `@my/utils@^2.0.0`, which npm links. In the root it installs `file:packages/utils`. If the range does not name another member, pici fails with `UNSUPPORTED_VERSION`.
+
+A range that names no member of the workspace, or one without a version, becomes `*`, and pici warns. For a name that is not a member, npm may then install a package of that name from the registry. npm cannot link the workspace root itself into a member.
 
 ### Registries in Yarn projects
 

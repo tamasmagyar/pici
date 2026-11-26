@@ -224,3 +224,58 @@ describe('in a workspace member', () => {
     expect(files()).toEqual(ORIGINAL);
   });
 });
+
+describe('in a workspace with workspace: ranges', () => {
+  const FILES: Record<string, string> = {
+    'package.json':
+      '{"private": true, "workspaces": ["packages/*"],\r\n "devDependencies": {"b": "workspace:*"}}',
+    'packages/app/package.json':
+      '{"name": "app", "dependencies": {"foo": "^1.0.0", "b": "workspace:^"}}',
+    'packages/b/package.json':
+      '{\n\t"name": "b",\n\t"version": "1.0.0",\n\t"dependencies": {"c": "workspace:~"}\n}',
+    'packages/c/package.json':
+      '{"name": "c", "version": "2.0.0", "peerDependencies": {"b": "workspace:../b"}}\n',
+  };
+  const DIRS = ['', 'packages/app', 'packages/b', 'packages/c'];
+  const files = () => DIRS.map(dir => snapshot(project.resolve(dir)));
+  let original: ReturnType<typeof files>;
+
+  beforeEach(() => {
+    project.cleanup();
+    project = createProject(FILES);
+    original = files();
+  });
+
+  it.each([
+    ['the root', '', 'file:packages/b'],
+    ['a member', 'packages/app', '^1.0.0'],
+  ])('restores every member after installing a workspace package in %s', (_l, dir, version) => {
+    const result = pici(['install', 'b', '--json'], {}, project.resolve(dir));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).packages).toEqual([{ name: 'b', version }]);
+    expect(files()).toEqual(original);
+  });
+
+  it.each([
+    ['the root', ''],
+    ['the member', 'packages/app'],
+    ['a rewritten member', 'packages/b'],
+  ])('recovers from SIGKILL through restore in %s', async (_label, dir) => {
+    const { child, exited } = await startHanging('hang', project.resolve('packages/app'));
+    process.kill(-child.pid!, 'SIGKILL');
+    await exited;
+    for (const member of DIRS) {
+      expect(project.readJson(`${member}${member && '/'}package.json`).piciTemp, member).toBe(true);
+    }
+
+    for (const cwd of DIRS) {
+      const retry = pici(['install', 'foo', '--json'], {}, project.resolve(cwd));
+      expect(JSON.parse(retry.stdout).error.code, cwd).toBe('RESTORE_REQUIRED');
+    }
+
+    const restore = pici(['restore', '--json'], {}, project.resolve(dir));
+    expect(restore.status, restore.stderr).toBe(0);
+    expect(JSON.parse(restore.stdout).restored).toHaveLength(4);
+    expect(files()).toEqual(original);
+  });
+});

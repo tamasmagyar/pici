@@ -27,6 +27,11 @@ if (process.env.FAKE_NPM_LOG) {
   const call = { args: process.argv.slice(2), files, userconfig };
   // The workspace root, which real npm would install into.
   if (process.env.FAKE_NPM_ROOT) call.rootFiles = read(process.env.FAKE_NPM_ROOT);
+  // Further directories to record, such as other workspace members.
+  if (process.env.FAKE_NPM_WATCH) {
+    call.watched = {};
+    for (const dir of process.env.FAKE_NPM_WATCH.split(path.delimiter)) call.watched[dir] = read(dir);
+  }
   fs.appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify(call) + '\n');
 }
 
@@ -55,6 +60,12 @@ switch (process.env.FAKE_NPM_MODE) {
   case 'rewrite-root': // Mimics npm writing the lock files of the workspace root.
     for (const file of ['package.json', 'package-lock.json', 'yarn.lock']) {
       fs.writeFileSync(path.join(process.env.FAKE_NPM_ROOT, file), 'changed by npm');
+    }
+    exit();
+    break;
+  case 'rewrite-watched': // Mimics npm or a script editing the package.json of other members.
+    for (const dir of process.env.FAKE_NPM_WATCH.split(path.delimiter)) {
+      fs.writeFileSync(path.join(dir, 'package.json'), 'changed by npm');
     }
     exit();
     break;

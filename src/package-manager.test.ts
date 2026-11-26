@@ -516,3 +516,203 @@ describe('installPackages with the registry settings of Yarn 2+', () => {
     expect(npmConfig()).toBeNull();
   });
 });
+
+describe('installPackages in a workspace with workspace: ranges', () => {
+  const BOM = String.fromCharCode(0xfeff);
+  // Unusual formatting, so that anything but a byte-for-byte restore shows.
+  const FILES: Record<string, string> = {
+    'package.json':
+      '{"name": "root", "private": true, "workspaces": ["packages/*"],\r\n' +
+      ' "devDependencies": {"b": "workspace:*", "tool": "^1.0.0"}}',
+    'packages/app/package.json':
+      '{\n\t"name": "app", "version": "1.0.0",\n\t"dependencies": {"@ws/utils": "workspace:^"}\n}',
+    'packages/utils/package.json': `${BOM}{"name": "@ws/utils", "version": "2.0.0",\n  "dependencies": {"b": "workspace:../b"}}`,
+    'packages/b/package.json':
+      '{"name":"b","version":"1.0.0","peerDependencies":{"@ws/utils":"workspace:~"},' +
+      '"optionalDependencies":{"gone":"workspace:*"}}\n',
+    'packages/plain/package.json': '{"name": "plain", "dependencies": {"lib": "^1.0.0"}}',
+  };
+  const DIRS = ['packages/app', 'packages/utils', 'packages/b', 'packages/plain'];
+  const files = () =>
+    Object.fromEntries(['', ...DIRS].map(dir => [dir, snapshot(context.project.resolve(dir))]));
+  let original: ReturnType<typeof files>;
+  const watched = (dir: string) =>
+    context.project.npmCalls()[0].watched![context.project.resolve(dir)];
+  const watchedJson = (dir: string) => JSON.parse(watched(dir)['package.json']);
+  const install = (packages = PACKAGES) =>
+    withWorkspace(workspace => installPackages(packages, { npmOutputToStderr: true, workspace }));
+
+  beforeEach(() => {
+    Object.keys(ORIGINAL_FILES).forEach(name => fs.rmSync(context.project.resolve(name)));
+    Object.entries(FILES).forEach(([name, content]) => context.project.write(name, content));
+    original = files();
+    process.env.FAKE_NPM_ROOT = context.project.dir;
+    process.env.FAKE_NPM_WATCH = ['', ...DIRS]
+      .map(dir => context.project.resolve(dir))
+      .join(path.delimiter);
+  });
+
+  describe('run in a member', () => {
+    beforeEach(() => process.chdir('packages/app'));
+
+    it('shows npm the ranges rewritten as Yarn publishes them, and restores every file', async () => {
+      await install([{ name: '@ws/utils', version: '^2.0.0' }]);
+
+      expect(JSON.parse(context.project.npmCalls()[0].rootFiles!['package.json'])).toEqual({
+        name: 'root',
+        private: true,
+        workspaces: ['packages/*'],
+        devDependencies: { b: '1.0.0', tool: '^1.0.0' },
+        piciTemp: true,
+      });
+      expect(watchedJson('packages/app')).toMatchObject({
+        dependencies: { '@ws/utils': '^2.0.0' },
+        piciTemp: true,
+      });
+      expect(watchedJson('packages/utils')).toEqual({
+        name: '@ws/utils',
+        version: '2.0.0',
+        dependencies: { b: '1.0.0' },
+        piciTemp: true,
+      });
+      expect(watchedJson('packages/b')).toEqual({
+        name: 'b',
+        version: '1.0.0',
+        peerDependencies: { '@ws/utils': '~2.0.0' },
+        optionalDependencies: { gone: '*' },
+        piciTemp: true,
+      });
+      for (const dir of ['packages/utils', 'packages/b']) {
+        expect(watched(dir)['package.json.pici.backup'], dir).toBe(FILES[`${dir}/package.json`]);
+      }
+      // A member without workspace: ranges is left as it is.
+      expect(watched('packages/plain')).toEqual({
+        'package.json': FILES['packages/plain/package.json'],
+      });
+      expect(files()).toEqual(original);
+
+      const output = context.stdout.join('\n');
+      expect(output).toContain(
+        'npm sees the workspace: ranges in ../../package.json, ../b/package.json, ../utils/package.json rewritten.'
+      );
+      expect(context.stderr.join('\n')).toContain(
+        "'gone@workspace:*' in ../b/package.json: there is no workspace package named 'gone'"
+      );
+    });
+
+    it.each([1, 7])('restores every file after npm exits with %i', async status => {
+      process.env.FAKE_NPM_EXIT = String(status);
+      await expect(install()).rejects.toMatchObject({ code: 'NPM_FAILED', exitCode: status });
+      expect(files()).toEqual(original);
+    });
+
+    it('restores every file after npm is killed', async () => {
+      process.env.FAKE_NPM_MODE = 'kill-self';
+      await expect(install()).rejects.toMatchObject({ code: 'INTERRUPTED', exitCode: 137 });
+      expect(files()).toEqual(original);
+    });
+
+    it('restores every file after npm cannot be started', async () => {
+      process.env.PATH = context.project.resolve('no-bin');
+      await expect(install()).rejects.toMatchObject({ code: 'NPM_NOT_FOUND' });
+      expect(files()).toEqual(original);
+    });
+
+    it('restores every file after npm rewrites them', async () => {
+      process.env.FAKE_NPM_MODE = 'rewrite-watched';
+      process.env.FAKE_NPM_WATCH = ['', 'packages/utils', 'packages/b']
+        .map(dir => context.project.resolve(dir))
+        .join(path.delimiter);
+      await install();
+      expect(files()).toEqual(original);
+    });
+
+    it.each(FORWARDED_SIGNALS.map(signal => [signal]))(
+      'restores every file after pici receives %s',
+      async signal => {
+        process.env.FAKE_NPM_MODE = 'hang';
+        const result = install().catch(err => err);
+        await waitFor(() => fs.existsSync(context.project.readyFile));
+        expect(context.project.readJson('packages/b/package.json').piciTemp).toBe(true);
+
+        process.emit(signal, signal);
+
+        await expect(result).resolves.toMatchObject({ code: 'INTERRUPTED' });
+        expect(files()).toEqual(original);
+      }
+    );
+
+    it('refuses to run over a leftover backup of a rewritten member', async () => {
+      context.project.write('packages/b/package.json.pici.backup', 'only good copy');
+      const before = files();
+      await expect(install()).rejects.toMatchObject({ code: 'RESTORE_REQUIRED' });
+      expect(files()).toEqual(before);
+      expect(context.project.npmCalls()).toEqual([]);
+    });
+  });
+
+  describe('run in the root', () => {
+    it('shows npm file: ranges, since its stub is no workspace, and restores every file', async () => {
+      await install([{ name: 'b', version: 'file:packages/b' }]);
+
+      const [call] = context.project.npmCalls();
+      expect(JSON.parse(call.files['package.json'])).toMatchObject({
+        dependencies: { b: 'file:packages/b' },
+      });
+      expect(watchedJson('packages/app').dependencies).toEqual({ '@ws/utils': 'file:../utils' });
+      expect(watchedJson('packages/utils').dependencies).toEqual({ b: 'file:../b' });
+      expect(watchedJson('packages/b')).toMatchObject({
+        peerDependencies: { '@ws/utils': 'file:../utils' },
+        optionalDependencies: { gone: '*' },
+      });
+      expect(watched('packages/plain')).toEqual({
+        'package.json': FILES['packages/plain/package.json'],
+      });
+      expect(files()).toEqual(original);
+    });
+
+    it('restores every file after npm fails', async () => {
+      process.env.FAKE_NPM_EXIT = '2';
+      await expect(install()).rejects.toMatchObject({ code: 'NPM_FAILED' });
+      expect(files()).toEqual(original);
+    });
+
+    it('restores every file after pici is interrupted', async () => {
+      process.env.FAKE_NPM_MODE = 'hang';
+      const result = install().catch(err => err);
+      await waitFor(() => fs.existsSync(context.project.readyFile));
+
+      process.emit('SIGINT', 'SIGINT');
+
+      await expect(result).resolves.toMatchObject({ code: 'INTERRUPTED' });
+      expect(files()).toEqual(original);
+    });
+  });
+
+  it('leaves a member it cannot read to npm', async () => {
+    context.project.write('packages/plain/package.json', '{ "dependencies": "workspace:*" ');
+    original = files();
+    process.chdir('packages/app');
+    await install();
+    expect(watched('packages/plain')).toEqual({
+      'package.json': original['packages/plain']['package.json'],
+    });
+    expect(watchedJson('packages/b').piciTemp).toBe(true);
+    expect(files()).toEqual(original);
+  });
+
+  it('swaps nothing more without workspace: ranges', async () => {
+    context.project.write('packages/b/package.json', { name: 'b', version: '1.0.0' });
+    context.project.write('packages/utils/package.json', { name: '@ws/utils' });
+    context.project.write('packages/app/package.json', { name: 'app' });
+    process.chdir('packages/app');
+    await install();
+    const [call] = context.project.npmCalls();
+    expect(Object.keys(watched('packages/b'))).toEqual(['package.json']);
+    expect(JSON.parse(call.rootFiles!['package.json']).devDependencies).toEqual({
+      b: '1.0.0',
+      tool: '^1.0.0',
+    });
+    expect(context.stdout.join('\n')).toContain('ranges in ../../package.json rewritten');
+  });
+});

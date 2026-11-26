@@ -153,6 +153,73 @@ describe('in a workspace member, a filesystem failure never loses files', () => 
   });
 });
 
+describe('in a workspace with workspace: ranges, a filesystem failure never loses files', () => {
+  const FILES: Record<string, string> = {
+    'package.json': '{"workspaces": ["packages/*"], "devDependencies": {"b": "workspace:*"}}',
+    'yarn.lock': '# yarn lockfile v1\n',
+    'packages/app/package.json': '{"name": "app", "dependencies": {"foo": "1"}}',
+    'packages/b/package.json':
+      '{"name": "b", "version": "1.0.0",\r\n "dependencies": {"c": "workspace:^"}}',
+    'packages/c/package.json':
+      '{"name": "c", "version": "2.0.0", "dependencies": {"b": "workspace:~"}}',
+  };
+  const DIRS = ['', 'packages/app', 'packages/b', 'packages/c'];
+  const files = () => DIRS.map(dir => snapshot(context.project.resolve(dir)));
+  let original: ReturnType<typeof files>;
+  const runInMember = () =>
+    withWorkspace(workspace =>
+      installPackages([{ name: 'foo', version: '1' }], { npmOutputToStderr: true, workspace })
+    );
+
+  beforeEach(() => {
+    Object.keys(ORIGINAL_FILES).forEach(name => fs.rmSync(context.project.resolve(name)));
+    Object.entries(FILES).forEach(([name, content]) => context.project.write(name, content));
+    original = files();
+    process.chdir('packages/app');
+  });
+
+  it.each([
+    ['writing the rewritten member', 'write', 'packages/b/package.json.pici.temp'],
+    ['backing up the rewritten member', 'rename', 'packages/b/package.json.pici.backup'],
+    ['backing up another rewritten member', 'rename', 'packages/c/package.json.pici.backup'],
+    ['moving the rewritten member into place', 'rename', 'packages/b/package.json'],
+    ['moving another rewritten member into place', 'rename', 'packages/c/package.json'],
+    ['removing the temporary files', 'rm', 'packages/c/package.json.pici.temp'],
+  ])('when %s fails', async (_label, operation, file) => {
+    let injected = false;
+    fault.shouldFail = (op, target) => {
+      const hit = !injected && op === operation && target === context.project.resolve(file);
+      injected = injected || hit;
+      return hit;
+    };
+
+    await expect(runInMember()).rejects.toThrow('injected');
+
+    expect(injected).toBe(true);
+    expect(files()).toEqual(original);
+  });
+
+  it('when restoring a rewritten member fails, the rest is restored and the backup kept', async () => {
+    let renames = 0;
+    fault.shouldFail = (op, target) =>
+      op === 'rename' &&
+      target === context.project.resolve('packages/b/package.json') &&
+      ++renames === 2;
+
+    await expect(runInMember()).rejects.toMatchObject({
+      code: 'RESTORE_FAILED',
+      message: expect.stringContaining(path.join('packages', 'b', 'package.json.pici.backup')),
+    });
+
+    const [root, app, b, c] = files();
+    expect([root, app, c]).toEqual([original[0], original[1], original[3]]);
+    expect(b).toEqual({
+      'package.json': expect.stringContaining('"piciTemp": true'),
+      'package.json.pici.backup': FILES['packages/b/package.json'],
+    });
+  });
+});
+
 describe('the temporary npm config', () => {
   const FILES = {
     'package.json': '{"packageManager":"yarn@4.5.0"}',

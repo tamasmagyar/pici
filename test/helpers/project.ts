@@ -10,6 +10,8 @@ export interface NpmCall {
   files: Record<string, string>;
   /** The same for the directory in FAKE_NPM_ROOT, if set. */
   rootFiles?: Record<string, string>;
+  /** The same for each directory in FAKE_NPM_WATCH, if set. */
+  watched?: Record<string, Record<string, string>>;
   /** The user config npm was pointed at, if any. */
   userconfig: { path: string; spellings: number; content: string; mode: number } | null;
 }

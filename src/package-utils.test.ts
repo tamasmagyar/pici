@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { resolveFromCustomFile, resolveFromNames, addPackages } from './package-utils';
 import { useProject } from '../test/helpers/in-process';
+import { findWorkspace } from './workspace';
 
 const context = useProject();
 const withCode = (code: string) => expect.objectContaining({ code });
@@ -136,6 +137,81 @@ describe('resolveFromNames', () => {
       "Not found in package.json: 'x', 'constructor'"
     );
   });
+});
+
+describe('workspace: ranges', () => {
+  const APP = {
+    dependencies: { '@ws/utils': 'workspace:^', lib: '^1.0.0' },
+    devDependencies: { b: 'workspace:../b' },
+  };
+  const yarnLock = {
+    file: 'yarn.lock',
+    path: '/repo/yarn.lock',
+    manager: 'yarn' as const,
+    pin: (name: string) => (name === 'lib' ? '1.0.0' : undefined),
+  };
+
+  beforeEach(() => {
+    context.project.write('package.json', { workspaces: ['packages/*'] });
+    context.project.write('packages/app/package.json', APP);
+    context.project.write('packages/utils/package.json', { name: '@ws/utils', version: '2.0.0' });
+    context.project.write('packages/b/package.json', { name: 'b', version: '1.0.0' });
+    context.project.write('packages/app/c.json', {
+      dependencies: { '@ws/utils': '', b: 'workspace:~', lib: '' },
+    });
+    process.chdir('packages/app');
+  });
+
+  it('are resolved to the workspace package, by name or by path', () => {
+    const packages = resolveFromNames(
+      ['@ws/utils', 'b', 'lib'],
+      undefined,
+      null,
+      undefined,
+      findWorkspace()
+    );
+    expect(packages).toEqual([
+      { name: '@ws/utils', version: '^2.0.0' },
+      { name: 'b', version: '1.0.0' },
+      { name: 'lib', version: '^1.0.0' },
+    ]);
+    expect(context.stderr).toEqual([]);
+  });
+
+  it('are resolved from a custom file too, next to pins from the lock', () => {
+    const { packages } = resolveFromCustomFile(
+      'c.json',
+      undefined,
+      yarnLock,
+      '../../package.json',
+      findWorkspace()
+    );
+    expect(packages).toEqual([
+      { name: '@ws/utils', version: '^2.0.0' },
+      { name: 'b', version: '~1.0.0' },
+      { name: 'lib', version: '1.0.0' },
+    ]);
+    expect(context.stderr).toEqual([]);
+  });
+
+  it('are refused without a workspace', () => {
+    expect(() => resolveFromNames(['@ws/utils'])).toThrow(withCode('UNSUPPORTED_VERSION'));
+  });
+
+  it('are refused for a package that is not in the workspace', () => {
+    expect(() =>
+      resolveFromNames(['x@workspace:*'], undefined, null, undefined, findWorkspace())
+    ).toThrow(withCode('UNSUPPORTED_VERSION'));
+  });
+
+  it.each(['catalog:', 'patch:x@npm%3A1#p', 'portal:../b', 'link:../b', 'exec:./x', 'jsr:^1'])(
+    'leave other protocols such as %s unsupported',
+    range => {
+      expect(() =>
+        resolveFromNames([`b@${range}`], undefined, null, undefined, findWorkspace())
+      ).toThrow(withCode('UNSUPPORTED_VERSION'));
+    }
+  );
 });
 
 describe('addPackages', () => {

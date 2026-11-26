@@ -168,9 +168,11 @@ function resolveInstall(
   // npm applies the overrides of the workspace root only.
   const overridesFile = path.join(workspace.root, MAIN_PACKAGE_FILE);
   if (names.length > 0) {
-    return { packages: resolveFromNames(names, fields, lockfile, overridesFile), skipped: [] };
+    const packages = resolveFromNames(names, fields, lockfile, overridesFile, workspace);
+    return { packages, skipped: [] };
   }
-  return resolveFromCustomFile(files[0] || DEFAULT_CUSTOM_FILE, fields, lockfile, overridesFile);
+  const file = files[0] || DEFAULT_CUSTOM_FILE;
+  return resolveFromCustomFile(file, fields, lockfile, overridesFile, workspace);
 }
 
 function runInstall(args: ParsedArgs): Promise<Result> {
