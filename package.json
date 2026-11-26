@@ -23,7 +23,10 @@
     "verify": "yarn lint && yarn format:check && yarn typecheck && yarn test:coverage",
     "prepublishOnly": "yarn verify && yarn build"
   },
-  "repository": "git@github.com:tamasmagyar/pici.git",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tamasmagyar/pici.git"
+  },
   "author": "Tamas Magyar",
   "license": "MIT",
   "keywords": [

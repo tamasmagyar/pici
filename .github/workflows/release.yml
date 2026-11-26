@@ -1,8 +1,12 @@
 name: Release
 
 # Publishes to npm when a version tag is pushed, then creates a GitHub release. npm authenticates
-# this workflow through OIDC (trusted publishing), so there is no npm token. Set up once at
+# the publish job through OIDC (trusted publishing), so there is no npm token. Set up once at
 # https://www.npmjs.com/package/pici/access: repository tamasmagyar/pici, workflow release.yml.
+#
+# Only the publish job can publish, and it runs no code from the repository or its dependencies:
+# the package is verified, built and packed in a job without that permission, so a compromised
+# dev dependency cannot publish anything.
 on:
   push:
     tags: [ 'v*' ]
@@ -11,21 +15,41 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write # OIDC token for npm trusted publishing
     steps:
       - uses: actions/checkout@v7
       # No registry-url: npm's default registry is npmjs.org, and the .npmrc it writes would
-      # make Yarn look for a NODE_AUTH_TOKEN. No cache either, as this job publishes.
+      # make Yarn look for a NODE_AUTH_TOKEN. No cache, as this builds a release.
       - uses: actions/setup-node@v7
         with:
           node-version: 24.x
           package-manager-cache: false
       - name: Check that the tag matches package.json
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: yarn install --frozen-lockfile
+      # What prepublishOnly would run, here instead of in the publish job.
+      - run: yarn verify
+      - run: yarn build
+      - run: npm pack --ignore-scripts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: pici-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for npm trusted publishing
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
       - name: Check that npm supports trusted publishing (11.5.1 or later)
         run: |
           npm --version
@@ -34,15 +58,18 @@ jobs:
             const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
             process.exit(ok ? 0 : 1);
           ' "$(npm --version)"
-      - run: yarn install --frozen-lockfile
-      # prepublishOnly runs `yarn verify && yarn build`. Provenance is added automatically.
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+      # The packed file from the build job, without running any of its scripts. Provenance is
+      # added automatically. Pre-releases such as v5.0.0-beta.0 do not become "latest".
       - name: Publish
-        # Pre-releases such as v5.0.0-beta.0 do not become "latest".
         run: |
           case "$GITHUB_REF_NAME" in
-            *-*) npm publish --tag next ;;
-            *) npm publish ;;
+            *-*) tag=next ;;
+            *) tag=latest ;;
           esac
+          npm publish ./pici-*.tgz --ignore-scripts --tag "$tag"
 
   github-release:
     needs: publish

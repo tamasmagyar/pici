@@ -231,7 +231,7 @@ PATH=/path/to/node-v16/bin:$PATH node scripts/smoke.mjs
 
 ### Releasing
 
-`.github/workflows/release.yml` publishes to npm when a version tag is pushed, using [trusted publishing](https://docs.npmjs.com/trusted-publishers), so no npm token is stored. It checks that the tag matches the version in `package.json`, and `prepublishOnly` runs `yarn verify && yarn build` first. Tags with a pre-release part, such as `v5.0.0-beta.0`, are published with the `next` dist-tag instead of `latest`. It then creates a GitHub release with generated notes.
+`.github/workflows/release.yml` publishes to npm when a version tag is pushed, using [trusted publishing](https://docs.npmjs.com/trusted-publishers), so no npm token is stored. It checks that the tag matches the version in `package.json`, then verifies, builds and packs the package in a job that cannot publish. A separate job, the only one allowed to publish, publishes that packed file without running any of its scripts, so a compromised dev dependency cannot publish anything. Tags with a pre-release part, such as `v5.0.0-beta.0`, are published with the `next` dist-tag instead of `latest`. It then creates a GitHub release with generated notes.
 
 One-time setup: at https://www.npmjs.com/package/pici/access, add a GitHub Actions trusted publisher with repository `tamasmagyar/pici` and workflow `release.yml`, and allow it to run `npm publish`.
 
