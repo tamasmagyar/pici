@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { installPackages, FORWARDED_SIGNALS } from './package-manager';
 import { withWorkspace } from './restore';
 import { NPM_INSTALL_ARGS } from './constants';
@@ -390,5 +392,92 @@ describe('installPackages in a workspace member', () => {
     context.project.write('.pici.lock', `${process.pid}`);
     await expect(workspaceRun()).rejects.toMatchObject({ code: 'LOCKED' });
     expect(context.project.npmCalls()).toEqual([]);
+  });
+});
+
+describe('installPackages with the registry settings of Yarn 2+', () => {
+  const TOKEN = 'npm_s3cr3t';
+  const YARN_FILES = {
+    'package.json': '{"name":"app","packageManager":"yarn@4.5.0"}',
+    'yarn.lock': '__metadata:\n  version: 8\n',
+    '.yarnrc.yml': 'npmRegistryServer: https://npm.example.com\nnpmAuthToken: ${PICI_TEST_TOKEN}\n',
+  };
+  const npmConfig = () => context.project.npmCalls()[0].userconfig;
+  const leftovers = () =>
+    fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('pici-npmrc-'));
+  let before: string[];
+
+  beforeEach(() => {
+    Object.keys(ORIGINAL_FILES).forEach(name => fs.rmSync(name));
+    Object.entries(YARN_FILES).forEach(([name, content]) => context.project.write(name, content));
+    process.env.PICI_TEST_TOKEN = TOKEN;
+    before = leftovers();
+  });
+
+  /** The config is gone, the project as it was, and the token was never printed. */
+  const expectCleanedUp = () => {
+    const config = npmConfig();
+    expect(config).not.toBeNull();
+    expect(fs.existsSync(path.dirname(config!.path))).toBe(false);
+    expect(leftovers()).toEqual(before);
+    expect(context.project.snapshot()).toEqual(YARN_FILES);
+    expect([...context.stdout, ...context.stderr].join('\n')).not.toContain(TOKEN);
+  };
+
+  it('points npm at a private user config with them, merged with the user one', async () => {
+    fs.writeFileSync(path.join(context.project.home, '.npmrc'), 'fund=false\n');
+    await run();
+
+    const config = npmConfig()!;
+    expect(config.content).toContain('fund=false\n');
+    expect(config.content).toContain('"registry"="https://npm.example.com/"');
+    expect(config.content).toContain(`"//npm.example.com/:_authToken"="${TOKEN}"`);
+    expect(config.spellings).toBe(1);
+    expect(config.path.startsWith(context.project.dir)).toBe(false);
+    if (process.platform !== 'win32') {
+      expect(config.mode).toBe(0o600);
+    }
+    expect(context.stdout.join('\n')).toContain(
+      `Using the registry settings from ${context.project.resolve('.yarnrc.yml')}.`
+    );
+    expectCleanedUp();
+  });
+
+  it('removes the config after npm fails', async () => {
+    process.env.FAKE_NPM_EXIT = '1';
+    await expect(run()).rejects.toMatchObject({ code: 'NPM_FAILED' });
+    expectCleanedUp();
+  });
+
+  it('removes the config after npm is killed', async () => {
+    process.env.FAKE_NPM_MODE = 'kill-self';
+    await expect(run()).rejects.toMatchObject({ code: 'INTERRUPTED' });
+    expectCleanedUp();
+  });
+
+  it.each(FORWARDED_SIGNALS.map(signal => [signal]))('removes the config on %s', async signal => {
+    process.env.FAKE_NPM_MODE = 'hang';
+    const result = run().catch(err => err);
+    await waitFor(() => fs.existsSync(context.project.readyFile));
+
+    process.emit(signal, signal);
+
+    await expect(result).resolves.toMatchObject({ code: 'INTERRUPTED' });
+    expectCleanedUp();
+  });
+
+  it('runs npm without them if they cannot be applied', async () => {
+    fs.mkdirSync(path.join(context.project.home, '.npmrc'));
+    await run();
+    expect(npmConfig()).toBeNull();
+    expect(context.stderr.join('\n')).toContain('Not using the registry settings from');
+    expect(leftovers()).toEqual(before);
+  });
+
+  it('leaves npm alone outside of Yarn projects', async () => {
+    context.project.write('package.json', '{"name":"app"}');
+    fs.rmSync('yarn.lock');
+    await run();
+    expect(npmConfig()).toBeNull();
   });
 });

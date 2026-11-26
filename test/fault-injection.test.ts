@@ -1,6 +1,8 @@
 // Makes individual filesystem calls fail to prove that no failure point loses user files.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { installPackages } from '../src/package-manager';
 import { withWorkspace } from '../src/restore';
 import { useProject } from './helpers/in-process';
@@ -27,6 +29,10 @@ vi.mock('node:fs', async importOriginal => {
     writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
       guard('write', args[0]);
       actual.writeFileSync(...args);
+    },
+    rmSync: (...args: Parameters<typeof actual.rmSync>) => {
+      guard('rm', args[0]);
+      actual.rmSync(...args);
     },
   };
 });
@@ -144,5 +150,46 @@ describe('in a workspace member, a filesystem failure never loses files', () => 
       root: { ...others, 'package.json': expect.any(String), 'package.json.pici.backup': main },
       member: ORIGINAL_FILES,
     });
+  });
+});
+
+describe('the temporary npm config', () => {
+  const FILES = {
+    'package.json': '{"packageManager":"yarn@4.5.0"}',
+    '.yarnrc.yml': 'npmRegistryServer: https://npm.example.com\n',
+  };
+  const leftovers = () =>
+    fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('pici-npmrc-'));
+  let before: string[];
+
+  beforeEach(() => {
+    Object.keys(ORIGINAL_FILES).forEach(name => fs.rmSync(context.project.resolve(name)));
+    Object.entries(FILES).forEach(([name, content]) => context.project.write(name, content));
+    before = leftovers();
+  });
+
+  it('is not used, and leaves nothing behind, if it cannot be written', async () => {
+    fault.shouldFail = (op, target) =>
+      op === 'write' && /pici-npmrc-[^/\\]+[/\\]npmrc$/.test(target);
+
+    await run();
+
+    expect(context.stderr.join('\n')).toContain('Not using the registry settings');
+    expect(context.project.npmCalls()[0].userconfig).toBeNull();
+    expect(leftovers()).toEqual(before);
+    expect(context.project.snapshot()).toEqual(FILES);
+  });
+
+  it('is reported if it cannot be deleted, and the files are still restored', async () => {
+    fault.shouldFail = (op, target) => op === 'rm' && /pici-npmrc-[^/\\]+$/.test(target);
+
+    await run();
+
+    const { path: file } = context.project.npmCalls()[0].userconfig!;
+    expect(context.stderr.join('\n')).toContain(`Could not delete ${file}: injected rm failure`);
+    expect(context.project.snapshot()).toEqual(FILES);
+    fault.shouldFail = () => false;
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    expect(leftovers()).toEqual(before);
   });
 });

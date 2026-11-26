@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
-import { createProject, snapshot, type Project } from '../helpers/project';
+import { createProject, snapshot, testEnv, type Project } from '../helpers/project';
 import { startRegistry } from '../helpers/registry';
 
 const CLI = path.resolve(__dirname, '../../dist/index.js');
@@ -33,26 +33,12 @@ beforeEach(() => {
 });
 afterEach(() => project.cleanup());
 
-/**
- * process.env with the given variables set. Variable names are case-insensitive on Windows, and
- * when a child gets two spellings of one name only the first in sort order reaches it, so an
- * inherited `NPM_CONFIG_REGISTRY` would beat our `npm_config_registry`. Drop every other spelling.
- */
-function childEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
-  const names = new Set(Object.keys(overrides).map(name => name.toLowerCase()));
-  const env: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!names.has(name.toLowerCase())) env[name] = value;
-  }
-  return { ...env, ...overrides };
-}
-
 /** Not spawnSync: the registry runs in this process and has to keep answering. */
 function exec(command: string, args: string[], cwd = project.dir) {
   const child = spawn(command, args, {
     cwd,
     shell: command === 'npm' && process.platform === 'win32',
-    env: childEnv({
+    env: testEnv(project.home, {
       npm_config_registry: registry.url,
       npm_config_cache: path.join(project.dir, '..', 'cache'),
     }),

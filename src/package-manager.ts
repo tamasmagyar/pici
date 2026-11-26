@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process';
-import { logInfo } from './logger';
+import { logInfo, logWarn } from './logger';
 import {
   DEFAULT_FIELDS,
   LOCK_FILES,
@@ -21,6 +21,8 @@ import { formatPackageSpec } from './package-spec';
 import { windowsCommandLine } from './npm-args';
 import { findWorkspace, type Workspace } from './workspace';
 import type { PackageJson, PackageSpec } from './types';
+import { readRegistrySettings, type RegistrySettings } from './yarnrc';
+import { createNpmConfig, type NpmConfig } from './npm-config';
 
 export const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
@@ -77,7 +79,11 @@ function signalExitCode(signal: NodeJS.Signals): number {
   return 128 + (os.constants.signals[signal] || 0);
 }
 
-function runNpmInstall(trap: SignalTrap, options: InstallOptions): Promise<void> {
+function runNpmInstall(
+  trap: SignalTrap,
+  options: InstallOptions,
+  env: NodeJS.ProcessEnv | undefined
+): Promise<void> {
   const stdio: StdioOptions = options.npmOutputToStderr ? ['inherit', 2, 'inherit'] : 'inherit';
   const args = [...NPM_INSTALL_ARGS, ...(options.npmArgs || [])];
 
@@ -85,8 +91,8 @@ function runNpmInstall(trap: SignalTrap, options: InstallOptions): Promise<void>
     // On Windows npm is a .cmd file, which Node only runs in a shell.
     const child =
       process.platform === 'win32'
-        ? spawn(windowsCommandLine(args), { stdio, shell: true })
-        : spawn('npm', args, { stdio });
+        ? spawn(windowsCommandLine(args), { stdio, env, shell: true })
+        : spawn('npm', args, { stdio, env });
     trap.attach(child);
 
     child.on('error', err => {
@@ -216,6 +222,23 @@ function restoreAll(backups: readonly FileBackup[]): void {
   }
 }
 
+/** Yarn's registry settings for npm, or nothing if they cannot be applied, which is reported. */
+function applyRegistrySettings(registry: RegistrySettings | undefined): NpmConfig | undefined {
+  if (!registry) {
+    return undefined;
+  }
+  try {
+    const config = createNpmConfig(registry);
+    logInfo(`Using the registry settings from ${registry.sources.join(', ')}.`);
+    return config;
+  } catch (err) {
+    logWarn(
+      `Not using the registry settings from ${registry.sources.join(', ')}: ${errorMessage(err)}`
+    );
+    return undefined;
+  }
+}
+
 /**
  * Installs only `packages` by temporarily replacing package.json with a minimal one.
  * The original package.json and lock files are restored whether npm succeeds, fails
@@ -231,6 +254,8 @@ export async function installPackages(
 
   const lockfile = options.lockfile || null;
   const workspace = options.workspace || findWorkspace();
+  // Read before the lock file is swapped for one that would look like Yarn 1's.
+  const registry = readRegistrySettings();
   const { stub, rootStub, kept } = createTemporaryPackages(
     packages,
     lockfile,
@@ -250,6 +275,7 @@ export async function installPackages(
   // Files put in place, so cleanup can never delete one that belongs to the user.
   const created: string[] = [];
   const trap = trapSignals();
+  let npmConfig: NpmConfig | undefined;
 
   try {
     for (const [file, content] of temporary) {
@@ -278,8 +304,15 @@ export async function installPackages(
     if (keptCount > 0) {
       logInfo(`Keeping the ${keptCount} other package(s) already in node_modules.`);
     }
-    await runNpmInstall(trap, options);
+    npmConfig = applyRegistrySettings(registry);
+    await runNpmInstall(trap, options, npmConfig?.env);
   } finally {
+    try {
+      npmConfig?.dispose();
+    } catch (err) {
+      // It holds credentials, so its removal must not go unnoticed.
+      logWarn(`Could not delete ${npmConfig?.file}: ${errorMessage(err)}`);
+    }
     try {
       for (const file of temporary.keys()) {
         fs.rmSync(`${file}${TEMP_SUFFIX}`, { force: true });

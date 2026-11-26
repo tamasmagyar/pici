@@ -115,7 +115,7 @@ Versions come from your lock file when there is one, so installs are reproducibl
 
 - A version you give yourself (`react@18.2.0`, or in a custom file) always wins.
 - Use `--no-lockfile` to ignore lock files.
-- pici always installs with npm into `node_modules`, also in Yarn projects. Registry settings are read from `.npmrc`, not `.yarnrc.yml`, and Yarn patches are not applied.
+- pici always installs with npm into `node_modules`, also in Yarn projects, so Yarn patches are not applied. Registry settings in Yarn's configuration are passed on to npm; see below.
 - With a `yarn.lock`, transitive versions are pinned when `node_modules` is empty; otherwise npm keeps what is already installed if it fits.
 - Packages already in `node_modules`, including links to workspace members, stay as they are, so pici can run several times in a row.
 - `workspace:`, `catalog:` and other versions npm does not understand are reported as errors.
@@ -156,6 +156,21 @@ pici install lib
 - npm reads the root's `.npmrc`, not the member's.
 - If any member has a version npm does not understand, such as `workspace:^` (Yarn 2+, pnpm), npm cannot install anything in that workspace and pici fails with `NPM_FAILED`.
 - Run in the workspace root itself, pici installs into the root like in any other project, keeping the links to members already in `node_modules`.
+
+### Registries in Yarn projects
+
+npm does not read Yarn's configuration, so in a Yarn project pici passes the registry settings on to npm:
+
+- Yarn 2 and later: `npmRegistryServer`, `npmAuthToken`, `npmAuthIdent`, `npmScopes` (registry and credentials per scope), `npmRegistries` (credentials per registry), `httpProxy`, `httpsProxy`, `caFilePath` and `enableStrictSsl`. They are read as Yarn reads them: from `.yarnrc.yml` (or the file `YARN_RC_FILENAME` names) in the project directory and every directory above it, the closest winning, from `~/.yarnrc.yml`, and from `YARN_*` environment variables, which win over every file. `${VAR}`, `${VAR:-default}` and `${VAR-default}` are replaced.
+- Yarn 1: `registry` and `@scope:registry` from `.yarnrc`. Yarn 1 reads credentials from `.npmrc`, as npm does.
+
+pici writes them, together with your own user config (`~/.npmrc`, or the file `NPM_CONFIG_USERCONFIG` names), to a temporary user config outside the project that only you can read. npm uses it in place of your user config, and pici deletes it when npm exits, whether it succeeds, fails or is interrupted. So:
+
+- The project's `.npmrc` and `npm_config_*` environment variables win over Yarn's settings.
+- Yarn's settings win over your user config where both set the same thing; the rest of it applies as usual.
+- Credentials are never written into the project, logged or put in the `--json` output.
+
+Settings pici cannot read, such as a missing environment variable, or lists and multi-line strings where it expects a value, are reported and ignored. npm sends a registry's credentials with every request to it, also where Yarn would only with `npmAlwaysAuth`. If pici is killed outright (SIGKILL), the temporary config can remain in the system's temporary directory, in a `pici-npmrc-*` directory you can delete.
 
 ### Options
 

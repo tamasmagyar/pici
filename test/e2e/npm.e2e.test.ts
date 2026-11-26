@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createProject, type Project } from '../helpers/project';
+import { createProject, testEnv, type Project } from '../helpers/project';
 
 const CLI = path.resolve(__dirname, '../../dist/index.js');
 let project: Project;
@@ -31,11 +31,10 @@ afterEach(() => project.cleanup());
 function pici(...args: string[]) {
   return spawnSync(process.execPath, [CLI, ...args], {
     cwd: project.dir,
-    env: {
-      ...process.env,
+    env: testEnv(project.home, {
       npm_config_offline: 'true',
       npm_config_cache: path.join(project.dir, '..', 'cache'),
-    },
+    }),
     encoding: 'utf-8',
   });
 }

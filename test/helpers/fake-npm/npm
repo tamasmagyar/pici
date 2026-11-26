@@ -11,8 +11,20 @@ const read = dir => {
   return files;
 };
 const files = read('.');
+// The temporary user config pici pointed npm at, if any. Never a real one, which may hold secrets.
+const userconfigKeys = Object.keys(process.env).filter(key => /^npm_config_userconfig$/i.test(key));
+const userconfigPath = userconfigKeys.length > 0 ? process.env[userconfigKeys[0]] : undefined;
+const isPicis = userconfigPath && /^pici-npmrc-/.test(path.basename(path.dirname(userconfigPath)));
+const userconfig = isPicis
+  ? {
+      path: userconfigPath,
+      spellings: userconfigKeys.length,
+      content: fs.readFileSync(userconfigPath, 'utf-8'),
+      mode: fs.statSync(userconfigPath).mode & 0o777,
+    }
+  : null;
 if (process.env.FAKE_NPM_LOG) {
-  const call = { args: process.argv.slice(2), files };
+  const call = { args: process.argv.slice(2), files, userconfig };
   // The workspace root, which real npm would install into.
   if (process.env.FAKE_NPM_ROOT) call.rootFiles = read(process.env.FAKE_NPM_ROOT);
   fs.appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify(call) + '\n');

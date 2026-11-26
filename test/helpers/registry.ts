@@ -25,8 +25,12 @@ function pack(manifest: FakePackage): Buffer {
   }
 }
 
-/** A minimal npm registry on localhost, so real npm can be tested without internet access. */
-export async function startRegistry(packages: FakePackage[]) {
+/**
+ * A minimal npm registry on localhost, so real npm can be tested without internet access.
+ * With a `token`, it answers only requests that carry it, as a private registry does.
+ */
+export async function startRegistry(packages: FakePackage[], { token }: { token?: string } = {}) {
+  const requests: string[] = [];
   const tarballs = new Map<string, Buffer>();
   const base = (name: string) => name.slice(name.indexOf('/') + 1);
   for (const manifest of packages) {
@@ -38,6 +42,11 @@ export async function startRegistry(packages: FakePackage[]) {
 
   const server = http.createServer((request, response) => {
     const url = decodeURIComponent(request.url || '');
+    requests.push(url);
+    if (token && request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(401).end('{}');
+      return;
+    }
     const tarball = tarballs.get(url);
     if (tarball) {
       response.end(tarball);
@@ -68,6 +77,8 @@ export async function startRegistry(packages: FakePackage[]) {
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
+    /** The paths requested so far. */
+    requests,
     close: () => new Promise(done => server.close(done)),
   };
 }

@@ -10,6 +10,26 @@ export interface NpmCall {
   files: Record<string, string>;
   /** The same for the directory in FAKE_NPM_ROOT, if set. */
   rootFiles?: Record<string, string>;
+  /** The user config npm was pointed at, if any. */
+  userconfig: { path: string; spellings: number; content: string; mode: number } | null;
+}
+
+/**
+ * process.env for a child process of a test: the given variables set, every other spelling of
+ * them dropped (on Windows the first in sort order would win), the machine's Yarn and npm user
+ * settings left out and `home` as the home directory. The user's config may hold credentials,
+ * so it must never reach pici or npm in a test.
+ */
+export function testEnv(home: string, overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const all = { HOME: home, USERPROFILE: home, ...overrides };
+  const names = new Set(Object.keys(all).map(name => name.toLowerCase()));
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!names.has(name.toLowerCase()) && !/^(yarn_|npm_config_userconfig$)/i.test(name)) {
+      env[name] = value;
+    }
+  }
+  return { ...env, ...all };
 }
 
 export function snapshot(dir: string): Record<string, string> {
@@ -28,7 +48,10 @@ export function createProject(files: Record<string, unknown> = {}) {
   const dir = path.join(root, 'project');
   const npmLog = path.join(root, 'npm.log');
   const readyFile = path.join(root, 'npm.ready');
+  // A home of its own, so that the user's ~/.npmrc and ~/.yarnrc.yml never play a part.
+  const home = path.join(root, 'home');
   fs.mkdirSync(dir);
+  fs.mkdirSync(home);
 
   const resolve = (name: string) => path.join(dir, name);
   const write = (name: string, content: unknown) => {
@@ -42,6 +65,7 @@ export function createProject(files: Record<string, unknown> = {}) {
 
   return {
     dir,
+    home,
     readyFile,
     resolve,
     write,
@@ -50,13 +74,13 @@ export function createProject(files: Record<string, unknown> = {}) {
     exists: (name: string) => fs.existsSync(resolve(name)),
     snapshot: () => snapshot(dir),
     /** Environment that makes `npm` resolve to the fake one. */
-    fakeNpmEnv: (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({
-      ...process.env,
-      PATH: `${FAKE_NPM_DIR}${path.delimiter}${process.env.PATH}`,
-      FAKE_NPM_LOG: npmLog,
-      FAKE_NPM_READY: readyFile,
-      ...extra,
-    }),
+    fakeNpmEnv: (extra: Record<string, string> = {}): NodeJS.ProcessEnv =>
+      testEnv(home, {
+        PATH: `${FAKE_NPM_DIR}${path.delimiter}${process.env.PATH}`,
+        FAKE_NPM_LOG: npmLog,
+        FAKE_NPM_READY: readyFile,
+        ...extra,
+      }),
     npmCalls: (): NpmCall[] =>
       fs.existsSync(npmLog)
         ? fs

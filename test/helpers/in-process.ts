@@ -19,6 +19,10 @@ export function useProject() {
     context.stdout = [];
     context.stderr = [];
     originalEnv = { ...process.env };
+    // Registry settings of the machine running the tests must not play a part.
+    for (const key of Object.keys(process.env)) {
+      if (/^(yarn_|npm_config_userconfig$)/i.test(key)) delete process.env[key];
+    }
     Object.assign(process.env, context.project.fakeNpmEnv());
     process.chdir(context.project.dir);
 

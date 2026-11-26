@@ -138,6 +138,12 @@ function splitDescriptor(descriptor: string): [name: string, range: string] {
   return at === -1 ? [descriptor, ''] : [descriptor.slice(0, at), descriptor.slice(at + 1)];
 }
 
+/**
+ * npm reads a registry.yarnpkg.com URL in a Yarn lock as "this version, from the registry
+ * configured for this package", scopes included, so the lock works with any registry. The
+ * configured one must not be put here: npm would fetch any other URL as a plain tarball,
+ * ignoring the project's `.npmrc` and registries whose tarballs live elsewhere.
+ */
 function tarballUrl(name: string, version: string): string {
   const base = name.slice(name.indexOf('/') + 1);
   return `https://registry.yarnpkg.com/${name}/-/${base}-${version}.tgz`;
