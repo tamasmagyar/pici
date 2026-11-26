@@ -25,7 +25,7 @@ Recommended flow: run with `--dry-run --json`, check `packages` and `skipped`, t
 
 Versions come from `npm-shrinkwrap.json`, `package-lock.json` or `yarn.lock` (Yarn 1 and later), including transitive dependencies; `lockfile` in the result names the one used, or is null. Overrides and resolutions are applied. pnpm and Bun lock files are not read.
 
-npm may remove other packages from `node_modules`, so use pici on a fresh checkout.
+Packages already in `node_modules` are kept as they are.
 
 `install` runs npm, including the lifecycle scripts of the installed packages. Do not run it on untrusted input.
 

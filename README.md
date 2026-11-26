@@ -115,7 +115,7 @@ Versions come from your lock file when there is one, so installs are reproducibl
 - Use `--no-lockfile` to ignore lock files.
 - pici always installs with npm into `node_modules`, also in Yarn projects. Registry settings are read from `.npmrc`, not `.yarnrc.yml`, and Yarn patches are not applied.
 - With a `yarn.lock`, transitive versions are pinned when `node_modules` is empty; otherwise npm keeps what is already installed if it fits.
-- npm may remove packages you did not ask for from an existing `node_modules`. pici is meant for fresh checkouts such as CI.
+- Packages already in `node_modules`, including links to workspace members, stay as they are, so pici can run several times in a row.
 - `workspace:`, `catalog:` and other versions npm does not understand are reported as errors.
 
 ### Options

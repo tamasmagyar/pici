@@ -12,7 +12,8 @@ import {
   TEMP_SUFFIX,
 } from './constants';
 import { readJsonFile, stashFile, unstashFile, type FileBackup } from './file-utils';
-import { alignOverrides, readOverrides } from './overrides';
+import { alignOverrides, keyName, readOverrides } from './overrides';
+import { readInstalledPackages, type InstalledPackages } from './installed';
 import type { Lockfile } from './lockfile';
 import { PiciError, errorMessage } from './errors';
 import { formatPackageSpec } from './package-spec';
@@ -110,20 +111,34 @@ function readMainPackage(): PackageJson {
   return fs.existsSync(mainPath) ? readJsonFile<PackageJson>(mainPath) : {};
 }
 
+/**
+ * The minimal package.json npm sees: the requested packages, plus those already in
+ * node_modules at their current versions, since npm deletes anything not asked for.
+ */
 function createTemporaryPackageJson(
   packages: readonly PackageSpec[],
-  lockfile: Lockfile | null
-): Record<string, unknown> {
+  lockfile: Lockfile | null,
+  installed: InstalledPackages
+): { stub: Record<string, unknown>; kept: InstalledPackages } {
   const main = readMainPackage();
-  const dependencies = packages.reduce<Record<string, string>>((deps, { name, version }) => {
+  const requested = packages.reduce<Record<string, string>>((deps, { name, version }) => {
     deps[name] = version || '*';
     return deps;
   }, {});
-  const overrides = alignOverrides(readOverrides(main, lockfile?.manager), dependencies);
+  const overrides = alignOverrides(readOverrides(main, lockfile?.manager), requested);
+  // A package that is overridden must not also be a dependency with another version.
+  const overridden = new Set(Object.keys(overrides).map(keyName));
+  const kept = Object.fromEntries(
+    Object.entries(installed).filter(([name]) => !(name in requested) && !overridden.has(name))
+  );
+  const dependencies = {
+    ...requested,
+    ...Object.fromEntries(Object.entries(kept).map(([name, { spec }]) => [name, spec])),
+  };
   // Keeping the name stops npm from renaming this package's link in a workspace.
   const keepName = typeof main.name === 'string' && main.name && !(main.name in dependencies);
 
-  return {
+  const stub = {
     name: keepName ? main.name : TEMP_PACKAGE_NAME,
     version: typeof main.version === 'string' ? main.version : '1.0.0',
     private: true,
@@ -131,6 +146,7 @@ function createTemporaryPackageJson(
     dependencies,
     ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
   };
+  return { stub, kept };
 }
 
 /** Restores every file even if some fail, then reports the failures. */
@@ -164,10 +180,10 @@ export async function installPackages(
   }
 
   const lockfile = options.lockfile || null;
-  const stub = createTemporaryPackageJson(packages, lockfile);
+  const { stub, kept } = createTemporaryPackageJson(packages, lockfile, readInstalledPackages());
   const temporary = new Map([[MAIN_PACKAGE_FILE, JSON.stringify(stub, null, 2) + '\n']]);
   if (lockfile) {
-    temporary.set(lockfile.file, lockfile.render(stub));
+    temporary.set(lockfile.file, lockfile.render(stub, kept));
   }
 
   const backups: FileBackup[] = [];
@@ -190,6 +206,10 @@ export async function installPackages(
     }
 
     logInfo(`Installing packages (${packages.map(formatPackageSpec).join(', ')}) using npm...`);
+    const keptCount = Object.keys(kept).length;
+    if (keptCount > 0) {
+      logInfo(`Keeping the ${keptCount} other package(s) already in node_modules.`);
+    }
     await runNpmInstall(trap, options);
   } finally {
     try {

@@ -217,6 +217,46 @@ describe('lock files', { timeout: 60000 }, () => {
   });
 });
 
+describe('packages already installed', { timeout: 60000 }, () => {
+  const LOCAL = { name: 'local-only', version: '1.0.0' }; // on no registry
+
+  /** Two runs in a row, as in a CI job, plus a package copied in by hand. */
+  async function installOthers() {
+    await install('other@1.1.0', '--no-lockfile');
+    project.write(`node_modules/${LOCAL.name}/package.json`, LOCAL);
+  }
+
+  it('keeps them when everything requested is already there', async () => {
+    await installOthers();
+    await install('other@1.1.0', '--no-lockfile');
+    expect([installed('other'), installed(LOCAL.name)]).toEqual(['1.1.0', '1.0.0']);
+  });
+
+  it('keeps them when installing something new', async () => {
+    await installOthers();
+    await install('lib', '--no-lockfile');
+    expect([installed('lib'), installed('other'), installed(LOCAL.name)]).toEqual([
+      '1.1.0',
+      '1.1.0',
+      '1.0.0',
+    ]);
+  });
+
+  describe.each(LOCKS)('with a %s lock', (_name, createLock) => {
+    beforeEach(() => createLock());
+
+    it('keeps them at their versions and still pins what it installs', async () => {
+      await installOthers();
+      await install('lib');
+      expect([installed('lib'), installed('other'), installed(LOCAL.name)]).toEqual([
+        '1.0.0',
+        '1.1.0',
+        '1.0.0',
+      ]);
+    });
+  });
+});
+
 describe('overrides', { timeout: 60000 }, () => {
   it.each([
     ['npm overrides', { overrides: { deep: '1.1.0' } }],
@@ -263,6 +303,25 @@ describe('workspaces', { timeout: 60000 }, () => {
     expect(project.exists('node_modules/member')).toBe(true);
     expect(project.exists('node_modules/pici-temp')).toBe(false);
     expect(project.readJson('packages/member/package.json')).toEqual(member);
+  });
+});
+
+describe('workspace roots', { timeout: 60000 }, () => {
+  it.each([['with'], ['without']])('keep the links of their members %s a lock', async lock => {
+    project.write('package.json', { ...MAIN, private: true, workspaces: ['packages/*'] });
+    project.write('packages/member/package.json', { name: 'member', version: '1.0.0' });
+    const result = await exec('npm', ['install', '--no-audit', '--no-fund']);
+    expect(result.status, result.stderr).toBe(0);
+    if (lock === 'without') {
+      const { rmSync } = await import('node:fs');
+      rmSync(project.resolve('package-lock.json'));
+    }
+
+    await install('lib');
+
+    const { lstatSync } = await import('node:fs');
+    expect(lstatSync(project.resolve('node_modules/member')).isSymbolicLink()).toBe(true);
+    expect([installed('member'), installed('other')]).toEqual(['1.0.0', '1.1.0']);
   });
 });
 

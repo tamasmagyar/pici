@@ -140,6 +140,38 @@ describe('npm lock files', () => {
     expect(rendered.packages['node_modules/a']).toEqual({ version: '1.2.3' });
   });
 
+  it('describes installed packages as they are, replacing what the lock says', () => {
+    const lock = load({
+      ...NPM,
+      packages: {
+        ...NPM.packages,
+        'node_modules/a/node_modules/old': { version: '0.1.0' },
+        'node_modules/ab': { version: '3.0.0' },
+      },
+    });
+    const rendered = JSON.parse(
+      lock.render(STUB, {
+        a: {
+          spec: '1.5.0',
+          lockEntries: {
+            'node_modules/a': { version: '1.5.0' },
+            'node_modules/a/node_modules/new': { version: '0.2.0' },
+          },
+        },
+        local: { spec: '1.0.0', lockEntries: { 'node_modules/local': { version: '1.0.0' } } },
+      })
+    );
+
+    expect(rendered.packages).toMatchObject({
+      'node_modules/a': { version: '1.5.0' },
+      'node_modules/a/node_modules/new': { version: '0.2.0' },
+      'node_modules/ab': { version: '3.0.0' },
+      'node_modules/local': { version: '1.0.0' },
+      'node_modules/@s/b': { version: '2.0.9' },
+    });
+    expect(rendered.packages).not.toHaveProperty(['node_modules/a/node_modules/old']);
+  });
+
   it('accepts version 1 locks and a byte order mark', () => {
     const lock = load('\uFEFF{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0"}}}');
     expect(lock.pin('a', '^1.0.0')).toBeUndefined();

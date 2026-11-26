@@ -4,6 +4,7 @@ import { TEMP_MARKER, TEMP_YARN_HEADER } from './constants';
 import { isPlainObject } from './file-utils';
 import { logWarn } from './logger';
 import { errorMessage } from './errors';
+import type { InstalledPackages } from './installed';
 import { isRegistryRange, normalizeRange } from './version-spec';
 
 export interface Lockfile {
@@ -12,8 +13,11 @@ export interface Lockfile {
   manager: 'npm' | 'yarn';
   /** The exact version locked for a dependency declared as `name@range`, if there is one. */
   pin(name: string, range: string): string | undefined;
-  /** Contents of the temporary lock that tells npm which transitive versions to use. */
-  render(stub: Record<string, unknown>): string;
+  /**
+   * Contents of the temporary lock that tells npm which transitive versions to use, and
+   * that the packages already installed are to stay as they are.
+   */
+  render(stub: Record<string, unknown>, installed?: InstalledPackages): string;
 }
 
 const DEPENDENCY_FIELDS = [
@@ -46,11 +50,22 @@ function parseNpmLock(file: string, content: string): Lockfile {
       }
       return typeof entry.version === 'string' ? entry.version : undefined;
     },
-    render(stub) {
+    render(stub, installed = {}) {
       const { [TEMP_MARKER]: _marker, private: _private, ...temporaryRoot } = stub;
       const copy: Record<string, unknown> = { ...lock, name: stub.name, version: stub.version };
       if (isPlainObject(lock.packages)) {
-        copy.packages = { ...packages, '': temporaryRoot };
+        // Installed packages are described as they are now, not as the lock says.
+        const replaced = Object.values(installed).map(
+          ({ lockEntries }) => Object.keys(lockEntries)[0]
+        );
+        const kept = Object.entries(packages).filter(
+          ([key]) => !replaced.some(prefix => key === prefix || key.startsWith(`${prefix}/`))
+        );
+        copy.packages = {
+          ...Object.fromEntries(kept),
+          ...Object.assign({}, ...Object.values(installed).map(({ lockEntries }) => lockEntries)),
+          '': temporaryRoot,
+        };
       }
       copy[TEMP_MARKER] = true;
       return JSON.stringify(copy, null, 2) + '\n';

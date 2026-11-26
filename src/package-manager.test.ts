@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import { installPackages, FORWARDED_SIGNALS } from './package-manager';
 import { withWorkspace } from './restore';
@@ -60,6 +60,52 @@ describe('installPackages while npm runs', () => {
     await run();
     const stub = JSON.parse(context.project.npmCalls()[0].files['package.json']);
     expect(stub.overrides).toEqual({ foo: '^1.0.0', deep: '1' });
+  });
+
+  it('asks npm to keep the packages already in node_modules', async () => {
+    context.project.write('package.json', { name: 'app', overrides: { pinned: '2.0.0' } });
+    for (const [name, version] of [
+      ['foo', '0.9.0'],
+      ['other', '1.0.0'],
+      ['pinned', '1.0.0'],
+    ]) {
+      context.project.write(`node_modules/${name}/package.json`, { name, version });
+    }
+
+    await run();
+
+    const stub = JSON.parse(context.project.npmCalls()[0].files['package.json']);
+    expect(stub.dependencies).toEqual({ foo: '^1.0.0', other: '1.0.0' });
+    expect(context.stdout.join('\n')).toContain('Keeping the 1 other package(s)');
+  });
+
+  it('renders the lock with the packages it keeps', async () => {
+    context.project.write('node_modules/other/package.json', { name: 'other', version: '1.0.0' });
+    const render = vi.fn(() => '{}');
+    const lockfile = {
+      file: 'package-lock.json',
+      manager: 'npm' as const,
+      pin: () => undefined,
+      render,
+    };
+
+    await withWorkspace(() => installPackages(PACKAGES, { npmOutputToStderr: true, lockfile }));
+
+    expect(render).toHaveBeenCalledWith(expect.objectContaining({ name: 'precious' }), {
+      other: { spec: '1.0.0', lockEntries: { 'node_modules/other': { version: '1.0.0' } } },
+    });
+    expect(context.project.npmCalls()[0].files['package-lock.json']).toBe('{}');
+    expectUntouched();
+  });
+
+  it('does not name the stub after an installed package', async () => {
+    context.project.write('node_modules/precious/package.json', {
+      name: 'precious',
+      version: '1.0.0',
+    });
+    await run();
+    const stub = JSON.parse(context.project.npmCalls()[0].files['package.json']);
+    expect(stub).toMatchObject({ name: 'pici-temp', dependencies: { precious: '1.0.0' } });
   });
 
   it('lets npm write to the terminal by default', async () => {

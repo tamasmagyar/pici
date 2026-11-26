@@ -7,7 +7,8 @@ import type { PackageJson } from './types';
 export type Overrides = { [key: string]: string | Overrides };
 
 /** The package name in an override key such as `@scope/name@^1.0.0`. */
-function keyName(key: string): string {
+/** The package an override key such as `name@range` applies to. */
+export function keyName(key: string): string {
   const at = key.indexOf('@', 1);
   return at === -1 ? key : key.slice(0, at);
 }
