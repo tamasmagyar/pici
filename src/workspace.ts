@@ -4,7 +4,7 @@ import { BACKUP_SUFFIX, MAIN_PACKAGE_FILE } from './constants';
 import { isPlainObject } from './file-utils';
 
 /**
- * Where pici works. Run in a member of an npm or Yarn workspace, npm installs into the
+ * Where pici works. Run in a member of an npm, Yarn or Bun workspace, npm installs into the
  * workspace root, using the root's package.json, lock file and node_modules.
  */
 export interface Workspace {

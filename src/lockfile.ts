@@ -6,9 +6,11 @@ import { logWarn } from './logger';
 import { errorMessage } from './errors';
 import type { InstalledPackages } from './installed';
 import type { Overrides } from './overrides';
+import { parseBunLock } from './bun-lock';
 import { parsePnpmLock } from './pnpm-lock';
 import { isRegistryRange, normalizeRange } from './version-spec';
 import type { Workspace } from './workspace';
+import { renderAsYarnV1, splitDescriptor, type YarnEntry } from './yarn-v1';
 
 /** How a path is shown to the user: relative to the current directory. */
 export function displayPath(filePath: string): string {
@@ -20,15 +22,17 @@ export interface Lockfile {
   file: string;
   /** Absolute path; in a workspace member, the lock file of the workspace root. */
   path: string;
-  manager: 'npm' | 'yarn' | 'pnpm';
+  manager: 'npm' | 'yarn' | 'pnpm' | 'bun';
   /** The exact version locked for a dependency declared as `name@range`, if there is one. */
   pin(name: string, range: string): string | undefined;
   /**
-   * Contents of the temporary lock, written under the same name, that tells npm which
-   * transitive versions to use and that the packages already installed are to stay as they are.
-   * In a workspace member, `stub` is the member's temporary package.json.
+   * Contents of the temporary lock, written under the same name or `renderAs`, that tells npm
+   * which transitive versions to use and that the packages already installed are to stay as
+   * they are. In a workspace member, `stub` is the member's temporary package.json.
    */
   render?(stub: Record<string, unknown>, installed?: InstalledPackages): string;
+  /** The name to write the temporary lock under, if npm cannot read `file`: one of LOCK_FILES. */
+  renderAs?: string;
   /**
    * Overrides that pin the dependencies of the packages being installed, for a lock that npm
    * cannot read. Names in `skip` are left to the user's overrides or to what is installed.
@@ -42,8 +46,10 @@ const DEPENDENCY_FIELDS = [
   'peerDependencies',
   'optionalDependencies',
 ];
-const UNSUPPORTED_LOCK_FILES = ['bun.lock', 'bun.lockb'];
 const PNPM_LOCK = 'pnpm-lock.yaml';
+const BUN_LOCK = 'bun.lock';
+/** Bun's binary lock, the default before Bun 1.2. */
+const BUN_BINARY_LOCK = 'bun.lockb';
 
 /**
  * Reads an npm lock file. For a workspace member, `member` is its path in the root (the key
@@ -109,12 +115,6 @@ function withoutDependencies(entry: Record<string, unknown>): Record<string, unk
   );
 }
 
-interface YarnEntry {
-  descriptors: string[];
-  version?: string;
-  resolution?: string;
-}
-
 const unquote = (text: string) => text.replace(/^"|"$/g, '');
 
 /** Reads the part that the Yarn 1 format and the YAML of Yarn 2+ have in common. */
@@ -138,47 +138,6 @@ function parseYarnEntries(content: string): YarnEntry[] {
   }
 
   return entries;
-}
-
-/** Splits `@scope/name@range` at the separator. */
-function splitDescriptor(descriptor: string): [name: string, range: string] {
-  const at = descriptor.indexOf('@', 1);
-  return at === -1 ? [descriptor, ''] : [descriptor.slice(0, at), descriptor.slice(at + 1)];
-}
-
-/**
- * npm reads a registry.yarnpkg.com URL in a Yarn lock as "this version, from the registry
- * configured for this package", scopes included, so the lock works with any registry. The
- * configured one must not be put here: npm would fetch any other URL as a plain tarball,
- * ignoring the project's `.npmrc` and registries whose tarballs live elsewhere.
- */
-function tarballUrl(name: string, version: string): string {
-  const base = name.slice(name.indexOf('/') + 1);
-  return `https://registry.yarnpkg.com/${name}/-/${base}-${version}.tgz`;
-}
-
-/** npm understands Yarn 1 locks natively, so locks of Yarn 2+ are converted to that format. */
-function renderAsYarnV1(entries: readonly YarnEntry[]): string {
-  const blocks: string[] = [];
-
-  for (const { descriptors, version, resolution } of entries) {
-    const resolved = /^((?:@[^/@]+\/)?[^/@]+)@npm:([^:]+)$/.exec(resolution || '');
-    if (!resolved || !version) {
-      continue; // Workspaces, patches, git and custom registry URLs.
-    }
-    const keys = descriptors
-      .map(splitDescriptor)
-      .filter(([, range]) => !/^(?!npm:)[a-z+]+:/.test(range))
-      .map(([name, range]) => `"${name}@${normalizeRange(range)}"`);
-    if (keys.length > 0) {
-      blocks.push(
-        `${keys.join(', ')}:\n  version "${version}"\n` +
-          `  resolved "${tarballUrl(resolved[1], resolved[2])}"\n`
-      );
-    }
-  }
-
-  return `# yarn lockfile v1\n\n\n${blocks.join('\n')}`;
 }
 
 function parseYarnLock(file: string, filePath: string, content: string): Lockfile {
@@ -207,19 +166,28 @@ function parseYarnLock(file: string, filePath: string, content: string): Lockfil
   };
 }
 
+/** The lock file of each package manager that `packageManager` can name. */
+const MANAGER_LOCKS: ReadonlyArray<[manager: string, file: string]> = [
+  ['yarn', 'yarn.lock'],
+  ['pnpm', PNPM_LOCK],
+  ['bun', BUN_LOCK],
+];
+
+/** The lock files to look for: npm's order, after the one that `packageManager` names. */
 function candidates(packageManager: unknown): string[] {
-  const npm = ['npm-shrinkwrap.json', 'package-lock.json'];
-  const uses = (manager: string) =>
-    typeof packageManager === 'string' && packageManager.startsWith(`${manager}@`);
-  if (uses('yarn')) {
-    return ['yarn.lock', ...npm, PNPM_LOCK];
-  }
-  return uses('pnpm') ? [PNPM_LOCK, ...npm, 'yarn.lock'] : [...npm, 'yarn.lock', PNPM_LOCK];
+  const all = ['npm-shrinkwrap.json', 'package-lock.json', 'yarn.lock', PNPM_LOCK, BUN_LOCK];
+  const preferred = MANAGER_LOCKS.find(
+    ([manager]) => typeof packageManager === 'string' && packageManager.startsWith(`${manager}@`)
+  )?.[1];
+  return preferred ? [preferred, ...all.filter(file => file !== preferred)] : all;
 }
 
 function parseLockfile(file: string, filePath: string, content: string, member: string): Lockfile {
   if (file === 'yarn.lock') {
     return parseYarnLock(file, filePath, content);
+  }
+  if (file === BUN_LOCK) {
+    return parseBunLock(file, filePath, content, member);
   }
   return file === PNPM_LOCK
     ? parsePnpmLock(file, filePath, content, member)
@@ -248,9 +216,8 @@ export function loadLockfile(
     }
   }
 
-  const unsupported = UNSUPPORTED_LOCK_FILES.find(file => fs.existsSync(path.resolve(root, file)));
-  if (unsupported) {
-    logWarn(`${unsupported} is not supported; versions come from the ranges in package.json.`);
+  if (fs.existsSync(path.resolve(root, BUN_BINARY_LOCK))) {
+    logWarn(`${BUN_BINARY_LOCK} is not supported; versions come from the ranges in package.json.`);
   }
   return null;
 }

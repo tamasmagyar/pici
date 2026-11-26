@@ -112,13 +112,14 @@ Versions come from your lock file when there is one, so installs are reproducibl
 | Yarn 1 | `yarn.lock` | `resolutions` |
 | Yarn 2 and later | `yarn.lock` | `resolutions` |
 | pnpm 7 and later | `pnpm-lock.yaml` | `pnpm.overrides`, `resolutions` |
-| Bun | not read; ranges in `package.json` are used | `overrides` in `package.json` only |
+| Bun 1.2 and later | `bun.lock` | `overrides`, `resolutions` |
 
 - A version you give yourself (`react@18.2.0`, or in a custom file) always wins.
 - Use `--no-lockfile` to ignore lock files.
-- pici always installs with npm into `node_modules`, also in Yarn and pnpm projects, so Yarn and pnpm patches are not applied. Registry settings in Yarn's configuration are passed on to npm; see below.
-- With a `yarn.lock`, transitive versions are pinned when `node_modules` is empty; otherwise npm keeps what is already installed if it fits.
+- pici always installs with npm into `node_modules`, also in Yarn, pnpm and Bun projects, so their patches are not applied. Registry settings in Yarn's configuration are passed on to npm; see below.
+- With a `yarn.lock` or `bun.lock`, transitive versions are pinned when `node_modules` is empty; otherwise npm keeps what is already installed if it fits.
 - `pnpm-lock.yaml` is used if `packageManager` in `package.json` names pnpm, and otherwise only when there is no npm or Yarn lock. It records versions but not the ranges they were chosen for, so pici passes them to npm as `overrides` keyed by version (`"ms@2.1.3": "2.1.3"`), which npm applies only where a range allows that version. Where the lock has several versions of a package, npm gets the newest one that fits. Prerelease versions, aliases, and git, file and link dependencies are not pinned. Overrides in `pnpm-workspace.yaml` are not read. npm often cannot install into a `node_modules` that pnpm created, so start from a fresh checkout.
+- `bun.lock` is used if `packageManager` in `package.json` names Bun, and otherwise only when there is no npm, Yarn or pnpm lock. npm cannot read it, so while npm runs, pici gives it the same versions as a temporary `yarn.lock`, which it deletes afterwards (a `yarn.lock` of your own is set aside and put back byte for byte). Like Bun, pici applies `overrides`, or `resolutions` if there are none. Packages from git, tarball URLs, paths and workspaces are not pinned, and neither are aliases you request yourself. Registry settings in `bunfig.toml` are not passed on to npm; Bun also reads `.npmrc`, so put them there. npm often cannot install into a `node_modules` that Bun's isolated installs created (with a `node_modules/.bun` folder), so start from a fresh checkout. The binary `bun.lockb` of Bun 1.1 and older is not read; Bun 1.2 and later convert it with `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`.
 - Packages already in `node_modules`, including links to workspace members, stay as they are, so pici can run several times in a row.
 - `catalog:`, `patch:`, `portal:`, `link:` and other versions npm does not understand are reported as errors. So is `workspace:`, except in a workspace; see [below](#workspaces-monorepos).
 
@@ -144,7 +145,7 @@ On Windows, npm runs through `cmd.exe`, so these options may only contain letter
 
 ### Workspaces (monorepos)
 
-Run pici in a member of an npm or Yarn workspace to install some of that member's dependencies:
+Run pici in a member of an npm, Yarn or Bun workspace to install some of that member's dependencies:
 
 ```bash
 cd packages/app

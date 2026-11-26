@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { installPackages } from '../src/package-manager';
-import { withWorkspace } from '../src/restore';
+import { restoreBackups, withWorkspace } from '../src/restore';
 import { useProject } from './helpers/in-process';
 import { ORIGINAL_FILES, snapshot } from './helpers/project';
 import { loadLockfile } from '../src/lockfile';
@@ -84,6 +84,55 @@ describe('a filesystem failure never loses files', () => {
 
     const { 'yarn.lock': yarnLock, ...others } = ORIGINAL_FILES;
     expect(context.project.snapshot()).toEqual({ ...others, 'yarn.lock.pici.backup': yarnLock });
+  });
+});
+
+describe('with a bun.lock, a filesystem failure never loses files', () => {
+  const BUN_LOCK = '{"lockfileVersion": 1, "packages": {},}\n';
+  const runWithBunLock = () =>
+    withWorkspace(workspace =>
+      installPackages([{ name: 'foo', version: '1' }], {
+        npmOutputToStderr: true,
+        workspace,
+        lockfile: loadLockfile('bun@1.2.23', workspace),
+      })
+    );
+  const failOnce = (operation: string, suffix: string) => {
+    let injected = false;
+    fault.shouldFail = (op, target) => {
+      const hit = !injected && op === operation && target.endsWith(suffix);
+      injected = injected || hit;
+      return hit;
+    };
+    return () => injected;
+  };
+
+  beforeEach(() => context.project.write('bun.lock', BUN_LOCK));
+
+  it.each([
+    ['writing the temporary yarn.lock', 'write', 'yarn.lock.pici.temp'],
+    ['backing up yarn.lock', 'rename', 'yarn.lock.pici.backup'],
+    ['moving the temporary yarn.lock into place', 'rename', '/yarn.lock'],
+  ])('when %s fails', async (_label, operation, suffix) => {
+    const injected = failOnce(operation, suffix);
+
+    await expect(runWithBunLock()).rejects.toThrow('injected');
+
+    expect(injected()).toBe(true);
+    expect(context.project.snapshot()).toEqual({ ...ORIGINAL_FILES, 'bun.lock': BUN_LOCK });
+  });
+
+  it('when the temporary yarn.lock cannot be removed, pici restore removes it', async () => {
+    fs.rmSync(context.project.resolve('yarn.lock'));
+    const before = context.project.snapshot();
+    const injected = failOnce('rm', '/yarn.lock');
+
+    await expect(runWithBunLock()).rejects.toThrow('injected');
+
+    expect(injected()).toBe(true);
+    await expect(runWithBunLock()).rejects.toMatchObject({ code: 'RESTORE_REQUIRED' });
+    expect(restoreBackups()).toEqual([]);
+    expect(context.project.snapshot()).toEqual(before);
   });
 });
 

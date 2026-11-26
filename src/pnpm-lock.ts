@@ -1,6 +1,6 @@
 import type { Lockfile } from './lockfile';
 import type { Overrides } from './overrides';
-import { isRegistryRange } from './version-spec';
+import { isExactVersion, isRegistryRange } from './version-spec';
 import { parseYaml, type YamlMap, type YamlValue } from './pnpm-yaml';
 
 /*
@@ -11,7 +11,6 @@ import { parseYaml, type YamlMap, type YamlValue } from './pnpm-yaml';
  */
 
 const IMPORTER_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
-const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 interface Importer {
   specifier: string;
@@ -36,7 +35,7 @@ function parseId(text: string, legacy: boolean): string | undefined {
   const match = legacy
     ? /^\/((?:@[^/]+\/)?[^/]+)\/([^_/]+)(?:_.*)?$/.exec(text)
     : /^\/?((?:@[^/@]+\/)?[^/@]+)@([^(]+)(?:\(.*\))?$/.exec(text);
-  return match && VERSION.test(match[2]) ? `${match[1]}@${match[2]}` : undefined;
+  return match && isExactVersion(match[2]) ? `${match[1]}@${match[2]}` : undefined;
 }
 
 /** The package a dependency on `name` resolved to: a version, an alias, or neither for links. */
@@ -45,7 +44,7 @@ function resolveRef(name: string, value: YamlValue, legacy: boolean): string | u
     return undefined;
   }
   const version = legacy ? value.replace(/_.*$/, '') : value.replace(/\(.*$/, '');
-  return VERSION.test(version) ? `${name}@${version}` : parseId(value, legacy);
+  return isExactVersion(version) ? `${name}@${version}` : parseId(value, legacy);
 }
 
 /**

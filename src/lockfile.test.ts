@@ -68,6 +68,8 @@ const YARN_MODERN = `__metadata:
 
 const PNPM = `lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n`;
 
+const BUN = '{\n  "lockfileVersion": 1,\n  "workspaces": {},\n  "packages": {},\n}\n';
+
 describe('loadLockfile', () => {
   it('finds nothing in an empty directory', () => {
     expect(loadLockfile()).toBeNull();
@@ -128,10 +130,39 @@ describe('loadLockfile', () => {
     expect(context.stderr.join()).toContain('Ignoring pnpm-lock.yaml');
   });
 
-  it.each(['bun.lock', 'bun.lockb'])('says that %s is not supported', file => {
-    context.project.write(file, '');
-    expect(loadLockfile()).toBeNull();
-    expect(context.stderr.join()).toContain(`${file} is not supported`);
+  it('reads bun.lock after the others, or first if packageManager says so', () => {
+    context.project.write('bun.lock', BUN);
+    expect(loadLockfile()?.file).toBe('bun.lock');
+    context.project.write('pnpm-lock.yaml', PNPM);
+    expect(loadLockfile()?.file).toBe('pnpm-lock.yaml');
+    expect(loadLockfile('bun@1.2.23')?.file).toBe('bun.lock');
+    context.project.write('yarn.lock', YARN_1);
+    context.project.write('package-lock.json', NPM);
+    expect(loadLockfile()?.file).toBe('package-lock.json');
+    expect(loadLockfile('bun@1.3.0')?.file).toBe('bun.lock');
+    expect(loadLockfile('yarn@4.19.0')?.file).toBe('yarn.lock');
+    expect(loadLockfile('pnpm@10.20.0')?.file).toBe('pnpm-lock.yaml');
+    expect(loadLockfile('bunx@1.0.0')?.file).toBe('package-lock.json');
+  });
+
+  it('prefers bun.lock to bun.lockb, which it cannot read', () => {
+    context.project.write('bun.lockb', '');
+    expect(loadLockfile('bun@1.2.23')).toBeNull();
+    expect(context.stderr.join()).toContain('bun.lockb is not supported');
+    context.stderr.length = 0;
+    context.project.write('bun.lock', BUN);
+    expect(loadLockfile('bun@1.2.23')?.file).toBe('bun.lock');
+    expect(context.stderr).toEqual([]);
+  });
+
+  it('falls back from an unusable bun.lock, then says that bun.lockb is not supported', () => {
+    context.project.write('bun.lock', '{oops');
+    context.project.write('bun.lockb', '');
+    expect(loadLockfile('bun@1.2.23')).toBeNull();
+    expect(context.stderr.join()).toContain('Ignoring bun.lock');
+    expect(context.stderr.join()).toContain('bun.lockb is not supported');
+    context.project.write('yarn.lock', YARN_1);
+    expect(loadLockfile('bun@1.2.23')?.file).toBe('yarn.lock');
   });
 });
 
@@ -273,7 +304,7 @@ describe('npm lock files of a workspace, for a member', () => {
 
   it('is looked for in the root and named relative to the current directory', () => {
     context.project.write('root/yarn.lock', '# yarn lockfile v1\n');
-    context.project.write('root/bun.lock', '');
+    context.project.write('root/bun.lockb', '');
     const lock = loadLockfile(undefined, { root: 'root', member: 'app' })!;
     expect(lock.path).toBe(context.project.resolve('root/yarn.lock'));
     expect(displayPath(lock.path)).toBe('root/yarn.lock');
@@ -281,7 +312,7 @@ describe('npm lock files of a workspace, for a member', () => {
     context.project.write('root/yarn.lock', '');
     expect(loadLockfile(undefined, { root: 'root' })).toBeNull();
     expect(context.stderr.join()).toContain('Ignoring root/yarn.lock');
-    expect(context.stderr.join()).toContain('bun.lock is not supported');
+    expect(context.stderr.join()).toContain('bun.lockb is not supported');
   });
 });
 

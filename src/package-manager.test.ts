@@ -131,10 +131,13 @@ describe('installPackages while npm runs', () => {
     expect(context.project.read('pnpm-lock.yaml')).toBe(PNPM_LOCK);
   });
 
-  it('warns about a node_modules that pnpm created', async () => {
-    context.project.write('node_modules/.pnpm/lock.yaml', '');
+  it.each([
+    ['.pnpm', 'pnpm'],
+    ['.bun', 'Bun'],
+  ])('warns about a node_modules with a %s store', async (dir, manager) => {
+    context.project.write(`node_modules/${dir}/x/package.json`, '{}');
     await run();
-    expect(context.stderr.join()).toContain('node_modules was created by pnpm');
+    expect(context.stderr.join()).toContain(`node_modules was created by ${manager}`);
   });
 
   it('does not name the stub after an installed package', async () => {
@@ -224,6 +227,49 @@ describe('installPackages restores every file byte for byte', () => {
 
     await expect(result).resolves.toMatchObject({ code: 'INTERRUPTED', exitCode: 130 });
     expectUntouched();
+  });
+});
+
+describe('installPackages with a bun.lock', () => {
+  const BUN_LOCK =
+    '{\n  "lockfileVersion": 1,\n  "workspaces": { "": { "dependencies": { "foo": "^1.0.0" } } },\n' +
+    '  "packages": { "foo": ["foo@1.2.0", "", {}, "sha512-abc="] },\n}\n';
+  const lockfileRun = () =>
+    withWorkspace(workspace =>
+      installPackages(PACKAGES, {
+        npmOutputToStderr: true,
+        workspace,
+        lockfile: loadLockfile('bun@1.2.23', workspace),
+      })
+    );
+
+  beforeEach(() => context.project.write('bun.lock', BUN_LOCK));
+
+  it('shows npm a yarn.lock in place of the one there, and leaves bun.lock alone', async () => {
+    await lockfileRun();
+
+    const [call] = context.project.npmCalls();
+    expect(call.files['yarn.lock']).toMatch(/^# pici-temp\n# yarn lockfile v1\n/);
+    expect(call.files['yarn.lock']).toContain('"foo@^1.0.0":\n  version "1.2.0"\n');
+    expect(call.files['yarn.lock.pici.backup']).toBe(ORIGINAL_FILES['yarn.lock']);
+    expect(call.files['bun.lock']).toBe(BUN_LOCK);
+    expect(context.project.snapshot()).toEqual({ ...ORIGINAL_FILES, 'bun.lock': BUN_LOCK });
+  });
+
+  it('leaves no yarn.lock behind where there was none', async () => {
+    fs.rmSync(context.project.resolve('yarn.lock'));
+    const before = context.project.snapshot();
+    await lockfileRun();
+    expect(Object.keys(context.project.npmCalls()[0].files)).toContain('yarn.lock');
+    expect(context.project.snapshot()).toEqual(before);
+  });
+
+  it('leaves no yarn.lock behind when npm fails', async () => {
+    fs.rmSync(context.project.resolve('yarn.lock'));
+    const before = context.project.snapshot();
+    process.env.FAKE_NPM_EXIT = '1';
+    await expect(lockfileRun()).rejects.toMatchObject({ code: 'NPM_FAILED' });
+    expect(context.project.snapshot()).toEqual(before);
   });
 });
 

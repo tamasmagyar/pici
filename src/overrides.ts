@@ -103,7 +103,8 @@ export function readOverrides(main: PackageJson, manager?: Lockfile['manager']):
   }
   const npm = isPlainObject(main.overrides) ? main.overrides : undefined;
   const yarn = isPlainObject(main.resolutions) ? main.resolutions : undefined;
-  const useYarn = yarn && (manager === 'yarn' || (manager === undefined && !npm));
+  // Bun, and pici without a lock file, read resolutions only if there are no overrides.
+  const useYarn = yarn && (manager === 'yarn' || (manager !== 'npm' && !npm));
 
   if (useYarn) {
     return fromYarn(yarn);

@@ -14,6 +14,9 @@ describe('readOverrides', () => {
     [{ resolutions: { a: '2' } }, 'npm', {}],
     [{ overrides: { a: '1' }, resolutions: { a: '2' } }, undefined, { a: '1' }],
     [{ overrides: { a: '1' }, resolutions: { a: '2' } }, 'yarn', { a: '2' }],
+    // Bun reads resolutions only if there are no overrides.
+    [{ overrides: { a: '1' }, resolutions: { b: '2' } }, 'bun', { a: '1' }],
+    [{ resolutions: { 'a/b': '2' } }, 'bun', { a: { b: '2' } }],
     [{ overrides: 'bad', resolutions: [] }, undefined, {}],
   ] as const)(
     'picks the field that the package manager reads: %j %s',

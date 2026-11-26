@@ -259,12 +259,47 @@ async function createNpmLock() {
   project.write('package-lock.json', lock);
 }
 
+/**
+ * A package in bun.lock as Bun writes it for a registry other than npm's: with the URL of the
+ * tarball, which pici leaves to the registry npm is configured with, and its integrity.
+ */
+async function bunEntry(name: string, version: string, dependencies?: Record<string, string>) {
+  const response = await fetch(`${registry.url}${name}`);
+  const metadata = (await response.json()) as {
+    versions: Record<string, { dist: { tarball: string; integrity: string } }>;
+  };
+  const { dist } = metadata.versions[version];
+  const info = dependencies ? `{ "dependencies": ${JSON.stringify(dependencies)} }` : '{}';
+  return `    "${name}": ["${name}@${version}", "${dist.tarball}", ${info}, "${dist.integrity}"],\n`;
+}
+
+/** Workspaces and packages as Bun writes them, trailing commas included. */
+async function bunLock(
+  workspaces: Record<string, Record<string, unknown>>,
+  packages: Array<Promise<string> | string>
+) {
+  const json = JSON.stringify({ lockfileVersion: 1, workspaces }, null, 2);
+  const entries = (await Promise.all(packages)).join('\n');
+  return `${json.replace(/\n}$/, ',\n')}  "packages": {\n${entries}  }\n}\n`;
+}
+
+async function createBunLock() {
+  const lock = await bunLock({ '': { name: 'app', dependencies: MAIN.dependencies } }, [
+    bunEntry('@scope/lib', '1.0.0', { deep: '^1.0.0' }),
+    bunEntry('deep', '1.0.0'),
+    bunEntry('lib', '1.0.0', { deep: '^1.0.0' }),
+    bunEntry('other', '1.0.0'),
+  ]);
+  project.write('bun.lock', lock);
+}
+
 const LOCKS: Array<[string, () => Promise<void> | void, string]> = [
   ['npm', createNpmLock, 'package-lock.json'],
   ['Yarn 1', () => project.write('yarn.lock', YARN_1), 'yarn.lock'],
   ['Yarn 2+', () => project.write('yarn.lock', YARN_MODERN), 'yarn.lock'],
   ['pnpm 9 and 10', () => project.write('pnpm-lock.yaml', PNPM_9), 'pnpm-lock.yaml'],
   ['pnpm 8', () => project.write('pnpm-lock.yaml', PNPM_6), 'pnpm-lock.yaml'],
+  ['Bun', createBunLock, 'bun.lock'],
 ];
 
 describe('lock files', { timeout: 60000 }, () => {
@@ -368,6 +403,39 @@ describe('pnpm lock files', { timeout: 60000 }, () => {
     );
     await install('lib');
     expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.0.0']);
+  });
+});
+
+describe('Bun lock files', { timeout: 60000 }, () => {
+  /** Locks the versions 1.1.0 instead. */
+  const YARN_NEWER = YARN_1.replace(/(version "|-)1\.0\.0/g, (_match, before) => `${before}1.1.0`);
+  beforeEach(() => createBunLock());
+
+  it('are preferred if packageManager says so, and npm sees no other lock', async () => {
+    project.write('package.json', { ...MAIN, packageManager: 'bun@1.2.23' });
+    project.write('yarn.lock', YARN_NEWER);
+    expect(await install('lib')).toMatchObject({ lockfile: 'bun.lock' });
+    expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.0.0']);
+  });
+
+  it('come after the others otherwise', async () => {
+    project.write('yarn.lock', YARN_NEWER);
+    expect(await install('lib')).toMatchObject({ lockfile: 'yarn.lock' });
+    expect([installed('lib'), installed('deep')]).toEqual(['1.1.0', '1.1.0']);
+  });
+
+  it('let the overrides in package.json win', async () => {
+    project.write('package.json', { ...MAIN, overrides: { deep: '1.2.0' } });
+    await install('lib');
+    expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.2.0']);
+  });
+
+  it('are not needed for bun.lockb, which is reported and ignored', async () => {
+    fs.rmSync(project.resolve('bun.lock'));
+    project.write('bun.lockb', 'binary');
+    const result = await pici('install', 'lib');
+    expect(result.output).toMatchObject({ ok: true, lockfile: null });
+    expect(result.stderr).toContain('bun.lockb is not supported');
   });
 });
 
@@ -577,10 +645,28 @@ describe('in a workspace member', { timeout: 60000 }, () => {
     project.write('package-lock.json', lock);
   }
 
+  async function createWorkspaceBunLock() {
+    const workspaces = {
+      '': { name: 'root', dependencies: ROOT.dependencies },
+      [APP]: { name: 'app', version: '1.0.0', dependencies: APP_MANIFEST.dependencies },
+      'packages/b': { name: 'b', version: '1.0.0', dependencies: B.dependencies },
+    };
+    const lock = await bunLock(workspaces, [
+      '    "app": ["app@workspace:packages/app"],\n',
+      '    "b": ["b@workspace:packages/b"],\n',
+      bunEntry('@scope/lib', '1.0.0', { deep: '^1.0.0' }),
+      bunEntry('deep', '1.0.0'),
+      bunEntry('lib', '1.0.0', { deep: '^1.0.0' }),
+      bunEntry('other', '1.0.0'),
+    ]);
+    project.write('bun.lock', lock);
+  }
+
   // With a yarn.lock, npm pins transitive packages only while node_modules is empty.
   const WORKSPACE_LOCKS: Array<[string, () => Promise<void> | void, string, string | undefined]> = [
     ['npm', createWorkspaceNpmLock, '../../package-lock.json', '1.0.0'],
     ['Yarn 1', () => project.write('yarn.lock', YARN_1), '../../yarn.lock', undefined],
+    ['Bun', createWorkspaceBunLock, '../../bun.lock', undefined],
   ];
 
   it('installs only the requested packages into the root without a lock', async () => {

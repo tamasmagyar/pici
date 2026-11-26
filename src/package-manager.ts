@@ -256,6 +256,12 @@ function createTemporaryPackages(
   return { stub, rootStub, rewritten, rewrittenFiles, kept };
 }
 
+/** Directories in node_modules that mark it as another package manager's, and its name. */
+const STORES: ReadonlyArray<[dir: string, manager: string]> = [
+  ['.pnpm', 'pnpm'],
+  ['.bun', 'Bun'],
+];
+
 const toJson = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 
 /** Restores every file even if some fail, then reports the failures. */
@@ -324,7 +330,9 @@ export async function installPackages(
     temporary.set(file, toJson({ ...manifest, [TEMP_MARKER]: true }));
   }
   if (lockfile?.render) {
-    temporary.set(path.join(workspace.root, lockfile.file), lockfile.render(stub, kept));
+    // Always one of LOCK_FILES, so whatever is there is stashed first and restored after.
+    const file = path.join(workspace.root, lockfile.renderAs || lockfile.file);
+    temporary.set(file, lockfile.render(stub, kept));
   }
 
   const backups: FileBackup[] = [];
@@ -352,9 +360,13 @@ export async function installPackages(
       created.push(file);
     }
 
-    if (fs.existsSync(path.join(workspace.root, 'node_modules', '.pnpm'))) {
+    // pnpm, and Bun's isolated installs, keep packages in such a store and link to them.
+    const store = STORES.find(([dir]) =>
+      fs.existsSync(path.join(workspace.root, 'node_modules', dir))
+    );
+    if (store) {
       logWarn(
-        'node_modules was created by pnpm, which npm often cannot install into. If npm fails, delete node_modules and run pici again.'
+        `node_modules was created by ${store[1]}, which npm often cannot install into. If npm fails, delete node_modules and run pici again.`
       );
     }
     logInfo(`Installing packages (${packages.map(formatPackageSpec).join(', ')}) using npm...`);

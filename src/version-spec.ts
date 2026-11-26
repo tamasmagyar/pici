@@ -28,3 +28,10 @@ export function assertSupportedRange(name: string, range: string): void {
 export function isRegistryRange(range: string): boolean {
   return !/[:/]/.test(range);
 }
+
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** A single version such as `1.2.3` or `1.0.0-rc.1`, not a range. */
+export function isExactVersion(text: string): boolean {
+  return EXACT_VERSION.test(text);
+}
