@@ -36,6 +36,28 @@ jobs:
       - run: yarn install --frozen-lockfile
       - run: yarn test:coverage
 
+  # The published CLI on Node versions older than the test toolchain supports, down to the oldest
+  # in package.json "engines" (test/docs.test.ts checks that it is listed here). Builds with a
+  # current Node, then runs the dependency-free smoke test with the old Node and its npm.
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [ 16.x, 18.x, 20.x ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+      - run: yarn build
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node scripts/smoke.mjs
+
   # Not required to pass: signals and the fake npm in the other tests are POSIX-only.
   windows:
     runs-on: windows-latest

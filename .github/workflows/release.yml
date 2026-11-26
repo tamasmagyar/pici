@@ -1,0 +1,62 @@
+name: Release
+
+# Publishes to npm when a version tag is pushed, then creates a GitHub release. npm authenticates
+# this workflow through OIDC (trusted publishing), so there is no npm token. Set up once at
+# https://www.npmjs.com/package/pici/access: repository tamasmagyar/pici, workflow release.yml.
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for npm trusted publishing
+    steps:
+      - uses: actions/checkout@v7
+      # No registry-url: npm's default registry is npmjs.org, and the .npmrc it writes would
+      # make Yarn look for a NODE_AUTH_TOKEN. No cache either, as this job publishes.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Check that the tag matches package.json
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - name: Check that npm supports trusted publishing (11.5.1 or later)
+        run: |
+          npm --version
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number);
+            const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            process.exit(ok ? 0 : 1);
+          ' "$(npm --version)"
+      - run: yarn install --frozen-lockfile
+      # prepublishOnly runs `yarn verify && yarn build`. Provenance is added automatically.
+      - name: Publish
+        # Pre-releases such as v5.0.0-beta.0 do not become "latest".
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) npm publish --tag next ;;
+            *) npm publish ;;
+          esac
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create a GitHub release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) prerelease=--prerelease ;;
+            *) prerelease= ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $prerelease

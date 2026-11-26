@@ -29,6 +29,18 @@ describe('AGENTS.md', () => {
   });
 });
 
+describe('package.json engines', () => {
+  const engines = JSON.parse(read('package.json')).engines;
+
+  it('names the oldest Node that CI runs the published CLI on', () => {
+    const oldest = engines.node.match(/^>=(\d+)$/)![1];
+    const runtime = read('.github/workflows/ci.yml').match(/^ {2}runtime:[\s\S]*?node: \[(.*)\]/m)!;
+    const versions = runtime[1].split(',').map(version => version.trim());
+    expect(versions[0]).toBe(`${oldest}.x`);
+    expect(read('README.md')).toContain(`Node.js ${oldest} or later`);
+  });
+});
+
 describe.each(['README.md', 'AGENTS.md'])('%s', file => {
   it('only has JSON examples that parse', () => {
     for (const [, block] of read(file).matchAll(/```json\n([\s\S]*?)```/g)) {

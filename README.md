@@ -13,6 +13,8 @@ Install only the dependencies you need from your main `package.json`, saving tim
 
 ## Installation
 
+Requires Node.js 16 or later and npm 7 or later.
+
 ### Local development
 
 ```bash
@@ -140,8 +142,34 @@ Use `--json` for machine-readable results with stable error codes, and `--dry-ru
 ```bash
 yarn install
 yarn test     # Builds, then runs unit and end-to-end tests (no registry needed)
-yarn verify   # Everything CI runs
+yarn verify   # Lint, formatting, types and tests with coverage
+yarn smoke    # Runs the built CLI (dist/) through its main commands, offline
 ```
+
+The test tools need a current Node, but the published CLI supports older ones. `scripts/smoke.mjs` has no dependencies, so it runs on any supported Node; CI builds with a current Node, then runs it on Node 16, 18 and 20. To try an older Node locally, put it first on `PATH` so its npm is used too:
+
+```bash
+yarn build
+PATH=/path/to/node-v16/bin:$PATH node scripts/smoke.mjs
+```
+
+### Releasing
+
+`.github/workflows/release.yml` publishes to npm when a version tag is pushed, using [trusted publishing](https://docs.npmjs.com/trusted-publishers), so no npm token is stored. It checks that the tag matches the version in `package.json`, and `prepublishOnly` runs `yarn verify && yarn build` first. Tags with a pre-release part, such as `v5.0.0-beta.0`, are published with the `next` dist-tag instead of `latest`. It then creates a GitHub release with generated notes.
+
+One-time setup: at https://www.npmjs.com/package/pici/access, add a GitHub Actions trusted publisher with repository `tamasmagyar/pici` and workflow `release.yml`, and allow it to run `npm publish`.
+
+To release:
+
+```bash
+npm version 4.2.0 --no-git-tag-version   # or edit "version" in package.json
+git commit -am "v4.2.0"
+git push origin main
+git tag v4.2.0
+git push origin v4.2.0
+```
+
+Do not also run `npm publish` yourself.
 
 ## License
 

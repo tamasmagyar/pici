@@ -80,7 +80,7 @@ Never delete `*.pici.backup` files: one may be the only copy of the original.
 
 ## Working on this repo
 
-- `yarn verify` runs everything CI runs: lint, formatting, types, tests with coverage.
+- `yarn verify` runs lint, formatting, types and tests with coverage. CI also runs `scripts/smoke.mjs` on the oldest Node in `engines`, which is older than the test tools support, so `src/` and that script must not use Node or JavaScript APIs newer than that Node.
 - `src/` holds the code with unit tests next to it; `test/` holds end-to-end, fault-injection and docs tests. `test/e2e/lockfile.e2e.test.ts` runs real npm against a local registry.
 - Tests use real temporary directories and a fake `npm` on `PATH` (`test/helpers/fake-npm`). Do not mock `fs` except to inject failures.
 - Invariant: after any exit except SIGKILL, `package.json` and all lock files are byte-for-byte unchanged. Test every new failure path for it.
