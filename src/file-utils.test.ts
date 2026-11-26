@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import {
   readJsonFile,
   writeJsonFile,
+  writeNewFile,
   stashFile,
   unstashFile,
   describeBackup,
@@ -117,5 +118,35 @@ describe('stashFile and unstashFile', () => {
       exists: true,
     });
     expect(context.project.snapshot()).toEqual({ 'a.txt': 'x' });
+  });
+});
+
+describe('writeNewFile', () => {
+  it('replaces a symlink planted at the path instead of writing through it', () => {
+    context.project.write('../victim.txt', 'precious');
+    fs.symlinkSync('../victim.txt', 'x.pici.temp');
+
+    writeNewFile('x.pici.temp', 'new');
+
+    expect(fs.readFileSync('../victim.txt', 'utf-8')).toBe('precious');
+    expect(fs.lstatSync('x.pici.temp').isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync('x.pici.temp', 'utf-8')).toBe('new');
+  });
+
+  it('replaces a dangling symlink and an old file', () => {
+    fs.symlinkSync('../nowhere', 'dangling');
+    context.project.write('old', 'old');
+    writeNewFile('dangling', 'a');
+    writeNewFile('old', 'b');
+    expect([fs.readFileSync('dangling', 'utf-8'), fs.readFileSync('old', 'utf-8')]).toEqual([
+      'a',
+      'b',
+    ]);
+  });
+
+  it('refuses to replace a directory', () => {
+    fs.mkdirSync('dir');
+    expect(() => writeNewFile('dir', 'x')).toThrow();
+    expect(fs.statSync('dir').isDirectory()).toBe(true);
   });
 });

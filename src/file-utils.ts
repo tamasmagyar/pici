@@ -36,6 +36,15 @@ export function readJsonFile<T extends PackageJson | CustomPackageJson = Package
   return data as T;
 }
 
+/**
+ * Creates a file of pici's own afresh. Whatever is at the path is removed first and the file is
+ * then created exclusively, so a symlink planted there is replaced, never written through.
+ */
+export function writeNewFile(filePath: string, content: string): void {
+  fs.rmSync(filePath, { force: true });
+  fs.writeFileSync(filePath, content, { encoding: 'utf-8', flag: 'wx' });
+}
+
 export function writeJsonFile(filePath: string, data: PackageJson | CustomPackageJson): void {
   const jsonString = JSON.stringify(data, null, 2) + '\n';
   fs.writeFileSync(filePath, jsonString, 'utf-8');

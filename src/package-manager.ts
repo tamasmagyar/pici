@@ -12,7 +12,14 @@ import {
   TEMP_PACKAGE_NAME,
   TEMP_SUFFIX,
 } from './constants';
-import { isPlainObject, readJsonFile, stashFile, unstashFile, type FileBackup } from './file-utils';
+import {
+  isPlainObject,
+  readJsonFile,
+  stashFile,
+  unstashFile,
+  type FileBackup,
+  writeNewFile,
+} from './file-utils';
 import {
   alignOverrides,
   keyName,
@@ -343,7 +350,7 @@ export async function installPackages(
 
   try {
     for (const [file, content] of temporary) {
-      fs.writeFileSync(`${file}${TEMP_SUFFIX}`, content, 'utf-8');
+      writeNewFile(`${file}${TEMP_SUFFIX}`, content);
     }
 
     for (const dir of new Set([workspace.project, workspace.root])) {

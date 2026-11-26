@@ -279,3 +279,17 @@ describe('in a workspace with workspace: ranges', () => {
     expect(files()).toEqual(original);
   });
 });
+
+describe('files planted in the project', () => {
+  it('never make pici write outside the project', () => {
+    const victim = path.join(project.dir, '..', 'victim.txt');
+    fs.writeFileSync(victim, 'precious');
+    fs.symlinkSync(victim, path.join(project.dir, 'package.json.pici.temp'));
+
+    const result = pici(['install', 'foo', '--json']);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(fs.readFileSync(victim, 'utf-8')).toBe('precious');
+    expect(snapshot(project.dir)).toEqual(ORIGINAL_FILES);
+  });
+});

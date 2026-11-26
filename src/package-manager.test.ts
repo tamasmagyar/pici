@@ -168,6 +168,25 @@ describe('installPackages while npm runs', () => {
 });
 
 describe('installPackages restores every file byte for byte', () => {
+  it.each(['package.json', 'npm-shrinkwrap.json'])(
+    'and never writes through a symlink planted at %s.pici.temp',
+    async name => {
+      context.project.write('../victim.txt', 'precious');
+      fs.symlinkSync('../victim.txt', `${name}.pici.temp`);
+
+      await withWorkspace(() =>
+        installPackages(PACKAGES, { npmOutputToStderr: true, lockfile: loadLockfile() })
+      );
+
+      expect(fs.readFileSync('../victim.txt', 'utf-8')).toBe('precious');
+      expect(JSON.parse(context.project.npmCalls()[0].files[name])).toMatchObject({
+        piciTemp: true,
+      });
+      expectUntouched();
+      expect(() => fs.lstatSync(`${name}.pici.temp`)).toThrow();
+    }
+  );
+
   it('after success', async () => {
     await run();
     expectUntouched();
@@ -600,6 +619,18 @@ describe('installPackages in a workspace with workspace: ranges', () => {
 
   describe('run in a member', () => {
     beforeEach(() => process.chdir('packages/app'));
+
+    it("never writes through a symlink planted where another member's file is prepared", async () => {
+      const victim = path.join(context.project.dir, '..', 'victim.txt');
+      fs.writeFileSync(victim, 'precious');
+      fs.symlinkSync(victim, context.project.resolve('packages/utils/package.json.pici.temp'));
+
+      await install([{ name: '@ws/utils', version: '^2.0.0' }]);
+
+      expect(fs.readFileSync(victim, 'utf-8')).toBe('precious');
+      expect(watchedJson('packages/utils')).toMatchObject({ piciTemp: true });
+      expect(files()).toEqual(original);
+    });
 
     it('shows npm the ranges rewritten as Yarn publishes them, and restores every file', async () => {
       await install([{ name: '@ws/utils', version: '^2.0.0' }]);
