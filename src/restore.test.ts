@@ -101,4 +101,36 @@ describe('restoreBackups', () => {
     expect(() => restoreBackups()).toThrow(expect.objectContaining({ code: 'LOCKED' }));
     expect(context.project.exists('package.json.pici.backup')).toBe(true);
   });
+
+  it('restores the root and every member of a workspace, from a member', () => {
+    const root = { workspaces: ['packages/*'] };
+    leaveBehind({
+      'package.json': { ...root, piciTemp: true },
+      'package.json.pici.backup': root,
+      'package-lock.json': { piciTemp: true },
+      'packages/app/package.json': STUB,
+      'packages/app/package.json.pici.backup': 'app',
+      'packages/app/package.json.pici.temp': 'temp',
+      'packages/web/package.json': '{}',
+    });
+    process.chdir('packages/app');
+
+    expect(restoreBackups()).toEqual(['package.json', '../../package.json']);
+    process.chdir(context.project.dir);
+    expect(context.project.snapshot()).toEqual({
+      'package.json': JSON.stringify(root, null, 2) + '\n',
+    });
+    expect(context.project.read('packages/app/package.json')).toBe('app');
+    expect(context.project.exists('packages/app/package.json.pici.temp')).toBe(false);
+  });
+
+  it('takes the lock of the workspace root', () => {
+    leaveBehind({
+      'package.json': { workspaces: ['packages/*'] },
+      '.pici.lock': `${process.pid}`,
+      'packages/app/package.json': '{}',
+    });
+    process.chdir('packages/app');
+    expect(() => restoreBackups()).toThrow(expect.objectContaining({ code: 'LOCKED' }));
+  });
 });

@@ -8,7 +8,7 @@ import { assertValidPackageName, parsePackageSpec } from './package-spec';
 import { assertSupportedRange, isRegistryRange, normalizeRange } from './version-spec';
 import { readOverrides, type Overrides } from './overrides';
 import { logWarn } from './logger';
-import type { Lockfile } from './lockfile';
+import { displayPath, type Lockfile } from './lockfile';
 
 export interface ResolvedPackages {
   packages: PackageSpec[];
@@ -45,16 +45,25 @@ interface MainLookup {
 /**
  * Looks versions up in the main package.json. The first field in `fields` that matches wins,
  * and the version in the lock file is preferred over the range. The file is only required
- * once a version is actually needed from it.
+ * once a version is actually needed from it. `overridesFile` is the package.json whose
+ * overrides npm applies: in a workspace member, the root's.
  */
-function createMainLookup(fields: readonly string[], lockfile: Lockfile | null): MainLookup {
+function createMainLookup(
+  fields: readonly string[],
+  lockfile: Lockfile | null,
+  overridesFile: string
+): MainLookup {
   const mainPath = path.resolve(MAIN_PACKAGE_FILE);
   let sources: PackageDependencies[] | undefined;
   let overrides: Overrides = {};
 
   const load = () => {
     const main = readJsonFile<PackageJson>(mainPath);
-    overrides = lockfile ? readOverrides(main, lockfile.manager) : {};
+    if (lockfile) {
+      const overridesPath = path.resolve(overridesFile);
+      const source = overridesPath === mainPath ? main : readJsonFile<PackageJson>(overridesPath);
+      overrides = readOverrides(source, lockfile.manager);
+    }
     return fields.map(field => readDependencyField(main, field, mainPath));
   };
 
@@ -70,7 +79,8 @@ function createMainLookup(fields: readonly string[], lockfile: Lockfile | null):
         lockfile.pin(name, range) ||
         (typeof forced === 'string' ? lockfile.pin(name, forced) : undefined);
       if (!pinned && isRegistryRange(normalizeRange(range))) {
-        logWarn(`${lockfile.file} has no version for '${name}@${range}'; using the range.`);
+        const file = displayPath(lockfile.path);
+        logWarn(`${file} has no version for '${name}@${range}'; using the range.`);
       }
       return pinned || range;
     },
@@ -85,12 +95,13 @@ function toPackage(name: string, version: string): PackageSpec {
 export function resolveFromCustomFile(
   customFile: string = DEFAULT_CUSTOM_FILE,
   fields: readonly string[] = DEFAULT_FIELDS,
-  lockfile: Lockfile | null = null
+  lockfile: Lockfile | null = null,
+  overridesFile: string = MAIN_PACKAGE_FILE
 ): ResolvedPackages {
   const customPath = path.resolve(customFile);
   const customPackage = readJsonFile<CustomPackageJson>(customPath);
   const customDeps = readDependencyField(customPackage, 'dependencies', customPath);
-  const main = createMainLookup(fields, lockfile);
+  const main = createMainLookup(fields, lockfile, overridesFile);
   const result: ResolvedPackages = { packages: [], skipped: [] };
 
   for (const [name, customVersion] of Object.entries(customDeps)) {
@@ -113,10 +124,11 @@ export function resolveFromCustomFile(
 export function resolveFromNames(
   specs: readonly string[],
   fields: readonly string[] = DEFAULT_FIELDS,
-  lockfile: Lockfile | null = null
+  lockfile: Lockfile | null = null,
+  overridesFile: string = MAIN_PACKAGE_FILE
 ): PackageSpec[] {
   const parsed = specs.map(parsePackageSpec);
-  const main = createMainLookup(fields, lockfile);
+  const main = createMainLookup(fields, lockfile, overridesFile);
   const missing: string[] = [];
 
   const resolved = new Map<string, PackageSpec>();

@@ -114,4 +114,42 @@ describe('readInstalledPackages', () => {
     install('a', `\uFEFF${JSON.stringify({ name: 'a', version: '1.0.0' })}`);
     expect(readInstalledPackages().a.spec).toBe('1.0.0');
   });
+
+  it("reads a workspace member's own node_modules, keyed and recorded from the root", () => {
+    const member = 'packages/app';
+    const entry = { version: '1.0.0', resolved: REGISTRY('a', '1.0.0') };
+    context.project.write('node_modules/hoisted/package.json', { name: 'hoisted', version: '1' });
+    context.project.write('node_modules/.package-lock.json', {
+      packages: {
+        [`${member}/node_modules/a`]: entry,
+        [`${member}/node_modules/a/node_modules/n`]: { version: '0.1.0' },
+        [`${member}/node_modules/t`]: { version: '1.0.0', resolved: 'file:vendor/t.tgz' },
+      },
+    });
+    install(`../${member}/node_modules/a`, { name: 'a', version: '1.0.0' });
+    install(`../${member}/node_modules/t`, { name: 't', version: '1.0.0' });
+    install('../vendor/lib', { name: 'lib', version: '1.0.0' });
+    fs.symlinkSync('../../../vendor/lib', `${member}/node_modules/lib`, 'junction');
+    process.chdir(member);
+
+    expect(readInstalledPackages({ root: context.project.dir, member })).toEqual({
+      a: {
+        spec: '1.0.0',
+        lockEntries: {
+          [`${member}/node_modules/a`]: entry,
+          [`${member}/node_modules/a/node_modules/n`]: { version: '0.1.0' },
+        },
+      },
+      t: {
+        spec: 'file:../../vendor/t.tgz',
+        lockEntries: {
+          [`${member}/node_modules/t`]: { version: '1.0.0', resolved: 'file:vendor/t.tgz' },
+        },
+      },
+      lib: {
+        spec: 'file:../../vendor/lib',
+        lockEntries: { [`${member}/node_modules/lib`]: { resolved: 'vendor/lib', link: true } },
+      },
+    });
+  });
 });

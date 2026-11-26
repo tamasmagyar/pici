@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { loadLockfile } from './lockfile';
+import { displayPath, loadLockfile } from './lockfile';
 import { useProject } from '../test/helpers/in-process';
 
 const context = useProject();
@@ -179,6 +179,88 @@ describe('npm lock files', () => {
       piciTemp: true,
       dependencies: { a: { version: '1.0.0' } },
     });
+  });
+});
+
+describe('npm lock files of a workspace, for a member', () => {
+  const WORKSPACE = {
+    name: 'root',
+    version: '1.0.0',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'root', workspaces: ['packages/*'], dependencies: { a: '^2.0.0' } },
+      'node_modules/a': { version: '2.0.0' },
+      'node_modules/b': { version: '1.5.0' },
+      'node_modules/app': { resolved: 'packages/app', link: true },
+      'node_modules/sibling': { resolved: 'packages/sibling', link: true },
+      'packages/app': {
+        name: 'app',
+        version: '0.1.0',
+        license: 'MIT',
+        dependencies: { a: '^1.0.0', b: '^1.0.0', sibling: '*' },
+        devDependencies: { gone: '1.0.0' },
+      },
+      'packages/app/node_modules/a': { version: '1.2.0' },
+      'packages/app/node_modules/a/node_modules/x': { version: '1.0.0' },
+    },
+  };
+  const MEMBER = { root: '.', member: 'packages/app' };
+  const load = () => {
+    context.project.write('package-lock.json', WORKSPACE);
+    return loadLockfile(undefined, MEMBER)!;
+  };
+
+  it.each([
+    ['a', '^1.0.0', '1.2.0'], // nested in the member
+    ['b', '^1.0.0', '1.5.0'], // hoisted to the root
+    ['a', '^2.0.0', undefined], // the root's range, not the member's
+    ['sibling', '*', undefined],
+    ['gone', '1.0.0', undefined],
+  ])('pins %s@%s to %s', (name, range, version) => {
+    expect(load().pin(name, range)).toBe(version);
+  });
+
+  it("replaces only the member's entry, keeping the root's", () => {
+    const stub = { ...STUB, dependencies: { b: '1.5.0' } };
+    const installed = {
+      c: { spec: '1.0.0', lockEntries: { 'packages/app/node_modules/c': { version: '1.0.0' } } },
+    };
+    const rendered = JSON.parse(load().render(stub, installed));
+
+    expect(rendered).toMatchObject({ name: 'root', version: '1.0.0', piciTemp: true });
+    expect(rendered.packages['']).toEqual(WORKSPACE.packages['']);
+    expect(rendered.packages['packages/app']).toEqual({
+      name: 'app',
+      version: '1.0.0',
+      license: 'MIT',
+      dependencies: { b: '1.5.0' },
+    });
+    expect(rendered.packages['packages/app/node_modules/c']).toEqual({ version: '1.0.0' });
+    expect(rendered.packages['packages/app/node_modules/a']).toEqual({ version: '1.2.0' });
+  });
+
+  it('describes a member the lock does not know yet', () => {
+    context.project.write('package-lock.json', { lockfileVersion: 3, packages: {} });
+    const lock = loadLockfile(undefined, MEMBER)!;
+    expect(lock.pin('a', '^1.0.0')).toBeUndefined();
+    expect(JSON.parse(lock.render(STUB)).packages['packages/app']).toEqual({
+      name: 'app',
+      version: '1.0.0',
+      dependencies: {},
+    });
+  });
+
+  it('is looked for in the root and named relative to the current directory', () => {
+    context.project.write('root/yarn.lock', '# yarn lockfile v1\n');
+    context.project.write('root/pnpm-lock.yaml', '');
+    const lock = loadLockfile(undefined, { root: 'root', member: 'app' })!;
+    expect(lock.path).toBe(context.project.resolve('root/yarn.lock'));
+    expect(displayPath(lock.path)).toBe('root/yarn.lock');
+
+    context.project.write('root/yarn.lock', '');
+    expect(loadLockfile(undefined, { root: 'root' })).toBeNull();
+    expect(context.stderr.join()).toContain('Ignoring root/yarn.lock');
+    expect(context.stderr.join()).toContain('pnpm-lock.yaml is not supported');
   });
 });
 

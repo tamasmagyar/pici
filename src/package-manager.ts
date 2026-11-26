@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process';
 import { logInfo } from './logger';
 import {
+  DEFAULT_FIELDS,
   LOCK_FILES,
   MAIN_PACKAGE_FILE,
   NPM_INSTALL_ARGS,
@@ -11,13 +12,14 @@ import {
   TEMP_PACKAGE_NAME,
   TEMP_SUFFIX,
 } from './constants';
-import { readJsonFile, stashFile, unstashFile, type FileBackup } from './file-utils';
-import { alignOverrides, keyName, readOverrides } from './overrides';
+import { isPlainObject, readJsonFile, stashFile, unstashFile, type FileBackup } from './file-utils';
+import { alignOverrides, keyName, readOverrides, type Overrides } from './overrides';
 import { readInstalledPackages, type InstalledPackages } from './installed';
-import type { Lockfile } from './lockfile';
+import { displayPath, type Lockfile } from './lockfile';
 import { PiciError, errorMessage } from './errors';
 import { formatPackageSpec } from './package-spec';
 import { windowsCommandLine } from './npm-args';
+import { findWorkspace, type Workspace } from './workspace';
 import type { PackageJson, PackageSpec } from './types';
 
 export const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -29,6 +31,8 @@ export interface InstallOptions {
   lockfile?: Lockfile | null;
   /** Arguments for npm after pici's own, as given after `--`. */
   npmArgs?: readonly string[];
+  /** Where to install; found from the current directory if not given. */
+  workspace?: Workspace;
 }
 
 interface SignalTrap {
@@ -110,26 +114,57 @@ function runNpmInstall(trap: SignalTrap, options: InstallOptions): Promise<void>
   });
 }
 
-function readMainPackage(): PackageJson {
-  const mainPath = path.resolve(MAIN_PACKAGE_FILE);
-  return fs.existsSync(mainPath) ? readJsonFile<PackageJson>(mainPath) : {};
+function readPackage(dir: string): PackageJson {
+  const file = path.join(dir, MAIN_PACKAGE_FILE);
+  return fs.existsSync(file) ? readJsonFile<PackageJson>(file) : {};
+}
+
+const withOverrides = (overrides: Overrides) =>
+  Object.keys(overrides).length > 0 ? { overrides } : {};
+
+function directDependencies(manifest: PackageJson): Set<string> {
+  return new Set(
+    DEFAULT_FIELDS.flatMap(field => {
+      const deps = manifest[field];
+      return isPlainObject(deps) ? Object.keys(deps) : [];
+    })
+  );
+}
+
+interface TemporaryPackages {
+  /** The minimal package.json of the project. */
+  stub: Record<string, unknown>;
+  /** In a workspace member, the root's package.json as npm is to see it. */
+  rootStub?: Record<string, unknown>;
+  kept: InstalledPackages;
 }
 
 /**
  * The minimal package.json npm sees: the requested packages, plus those already in
  * node_modules at their current versions, since npm deletes anything not asked for.
+ *
+ * In a workspace member npm installs only what the member asks for, but takes overrides from
+ * the root. The root's package.json is then replaced by a copy that differs only in those.
  */
-function createTemporaryPackageJson(
+function createTemporaryPackages(
   packages: readonly PackageSpec[],
   lockfile: Lockfile | null,
-  installed: InstalledPackages
-): { stub: Record<string, unknown>; kept: InstalledPackages } {
-  const main = readMainPackage();
+  installed: InstalledPackages,
+  workspace: Workspace
+): TemporaryPackages {
+  const main = readPackage(workspace.project);
+  const root = workspace.member ? readPackage(workspace.root) : main;
   const requested = packages.reduce<Record<string, string>>((deps, { name, version }) => {
     deps[name] = version || '*';
     return deps;
   }, {});
-  const overrides = alignOverrides(readOverrides(main, lockfile?.manager), requested);
+  // npm rejects an override that differs from a direct dependency of the root, so the
+  // overrides of the root's own dependencies stay as they are.
+  const rootDependencies = workspace.member ? directDependencies(root) : new Set<string>();
+  const aligned = Object.fromEntries(
+    Object.entries(requested).filter(([name]) => !rootDependencies.has(name))
+  );
+  const overrides = alignOverrides(readOverrides(root, lockfile?.manager), aligned);
   // A package that is overridden must not also be a dependency with another version.
   const overridden = new Set(Object.keys(overrides).map(keyName));
   const kept = Object.fromEntries(
@@ -140,18 +175,29 @@ function createTemporaryPackageJson(
     ...Object.fromEntries(Object.entries(kept).map(([name, { spec }]) => [name, spec])),
   };
   // Keeping the name stops npm from renaming this package's link in a workspace.
-  const keepName = typeof main.name === 'string' && main.name && !(main.name in dependencies);
+  const name = typeof main.name === 'string' ? main.name : '';
+  const keepName = name !== '' && !(name in dependencies);
+  // npm links a member without a name under the name of its folder, so it stays nameless.
+  const nameless = workspace.member !== '' && name === '';
 
   const stub = {
-    name: keepName ? main.name : TEMP_PACKAGE_NAME,
+    ...(nameless ? {} : { name: keepName ? name : TEMP_PACKAGE_NAME }),
     version: typeof main.version === 'string' ? main.version : '1.0.0',
     private: true,
     [TEMP_MARKER]: true,
     dependencies,
-    ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
+    ...(workspace.member ? {} : withOverrides(overrides)),
   };
-  return { stub, kept };
+  if (!workspace.member) {
+    return { stub, kept };
+  }
+
+  const { overrides: _overrides, ...rest } = root;
+  const rootStub = { ...rest, [TEMP_MARKER]: true, ...withOverrides(overrides) };
+  return { stub, rootStub, kept };
 }
+
+const toJson = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 
 /** Restores every file even if some fail, then reports the failures. */
 function restoreAll(backups: readonly FileBackup[]): void {
@@ -184,10 +230,20 @@ export async function installPackages(
   }
 
   const lockfile = options.lockfile || null;
-  const { stub, kept } = createTemporaryPackageJson(packages, lockfile, readInstalledPackages());
-  const temporary = new Map([[MAIN_PACKAGE_FILE, JSON.stringify(stub, null, 2) + '\n']]);
+  const workspace = options.workspace || findWorkspace();
+  const { stub, rootStub, kept } = createTemporaryPackages(
+    packages,
+    lockfile,
+    readInstalledPackages(workspace),
+    workspace
+  );
+  // Absolute paths of the files npm is to see, and their contents.
+  const temporary = new Map([[path.join(workspace.project, MAIN_PACKAGE_FILE), toJson(stub)]]);
+  if (rootStub) {
+    temporary.set(path.join(workspace.root, MAIN_PACKAGE_FILE), toJson(rootStub));
+  }
   if (lockfile) {
-    temporary.set(lockfile.file, lockfile.render(stub, kept));
+    temporary.set(path.join(workspace.root, lockfile.file), lockfile.render(stub, kept));
   }
 
   const backups: FileBackup[] = [];
@@ -197,21 +253,26 @@ export async function installPackages(
 
   try {
     for (const [file, content] of temporary) {
-      fs.writeFileSync(path.resolve(`${file}${TEMP_SUFFIX}`), content, 'utf-8');
+      fs.writeFileSync(`${file}${TEMP_SUFFIX}`, content, 'utf-8');
     }
 
-    for (const file of [...LOCK_FILES, MAIN_PACKAGE_FILE]) {
-      backups.push(stashFile(file));
+    for (const dir of new Set([workspace.project, workspace.root])) {
+      for (const file of [...LOCK_FILES, MAIN_PACKAGE_FILE]) {
+        backups.push(stashFile(path.join(dir, file)));
+      }
     }
 
     for (const file of temporary.keys()) {
-      fs.renameSync(path.resolve(`${file}${TEMP_SUFFIX}`), path.resolve(file));
-      created.push(path.resolve(file));
+      fs.renameSync(`${file}${TEMP_SUFFIX}`, file);
+      created.push(file);
     }
 
     logInfo(`Installing packages (${packages.map(formatPackageSpec).join(', ')}) using npm...`);
     if (options.npmArgs && options.npmArgs.length > 0) {
       logInfo(`Passing to npm: ${options.npmArgs.join(' ')}`);
+    }
+    if (workspace.member) {
+      logInfo(`Installing into the workspace root at ${displayPath(workspace.root)}`);
     }
     const keptCount = Object.keys(kept).length;
     if (keptCount > 0) {
@@ -221,7 +282,7 @@ export async function installPackages(
   } finally {
     try {
       for (const file of temporary.keys()) {
-        fs.rmSync(path.resolve(`${file}${TEMP_SUFFIX}`), { force: true });
+        fs.rmSync(`${file}${TEMP_SUFFIX}`, { force: true });
       }
       // Anything that was not there to begin with is removed rather than restored.
       for (const { originalPath, exists } of backups) {

@@ -8,6 +8,8 @@ export interface NpmCall {
   args: string[];
   /** Contents of every file in the project directory while npm was running. */
   files: Record<string, string>;
+  /** The same for the directory in FAKE_NPM_ROOT, if set. */
+  rootFiles?: Record<string, string>;
 }
 
 export function snapshot(dir: string): Record<string, string> {

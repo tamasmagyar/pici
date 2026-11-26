@@ -7,7 +7,7 @@ Minimal CLI to install a subset of dependencies from your main `package.json`.
 
 Install only the dependencies you need from your main `package.json`, saving time and disk space. Perfect for monorepos, microservices, CI/CD, or when you only need a few tools.
 
-**How it works:** Temporarily replaces `package.json` with a minimal one containing only the packages you want, runs `npm install`, then puts your original files back. `package.json`, `package-lock.json`, `npm-shrinkwrap.json` and `yarn.lock` are restored byte for byte whether the install succeeds, fails, or is interrupted (Ctrl+C, SIGTERM).
+**How it works:** Temporarily replaces `package.json` with a minimal one containing only the packages you want, runs `npm install`, then puts your original files back. `package.json`, `package-lock.json`, `npm-shrinkwrap.json` and `yarn.lock` are restored byte for byte whether the install succeeds, fails, or is interrupted (Ctrl+C, SIGTERM). In a [workspace member](#workspaces-monorepos), so are those of the workspace root.
 
 > **Note:** If pici itself is killed outright (SIGKILL, power loss), your originals are kept as `*.pici.backup`. Run `pici restore` to put them back. pici refuses to install until you do.
 
@@ -139,6 +139,23 @@ pici refuses the few npm options that would break its guarantees, in any spellin
 - `--dry-run`: use pici's own `--dry-run`.
 
 On Windows, npm runs through `cmd.exe`, so these options may only contain letters, digits and `@ + = : , . / \ _ ~ -`. Put other values in `.npmrc` or `npm_config_*` environment variables.
+
+### Workspaces (monorepos)
+
+Run pici in a member of an npm or Yarn workspace to install some of that member's dependencies:
+
+```bash
+cd packages/app
+pici install lib
+```
+
+- Versions come from the member's `package.json`, pinned by the lock file at the workspace root. The `overrides` and `resolutions` of the root apply, as with npm and Yarn; a member's own are ignored.
+- npm installs into the root's `node_modules` (or the member's, where it has to nest a package), as a normal install would. Only the requested packages and their dependencies are added; nothing already installed is removed, and neither the root's dependencies nor those of other members are installed.
+- While npm runs, the root's `package.json` and lock files are swapped as well, and restored byte for byte like the member's. `pici restore` works from the root or from any member, and only one pici run per workspace can be active at a time.
+- The root is found as npm finds it: the nearest parent folder whose `workspaces` (an array, or Yarn's `{ "packages": [...] }`) include the member. Patterns may use `*`, `?`, `**` and `!` exclusions; braces and character classes are not supported.
+- npm reads the root's `.npmrc`, not the member's.
+- If any member has a version npm does not understand, such as `workspace:^` (Yarn 2+, pnpm), npm cannot install anything in that workspace and pici fails with `NPM_FAILED`.
+- Run in the workspace root itself, pici installs into the root like in any other project, keeping the links to members already in `node_modules`.
 
 ### Options
 

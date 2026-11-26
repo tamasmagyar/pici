@@ -47,19 +47,20 @@ function isStale(lockPath: string): boolean {
 }
 
 /** Fails if another process holds the lock, without taking it. */
-export function assertNotLocked(): void {
-  const lockPath = path.resolve(PROCESS_LOCK_FILE);
+export function assertNotLocked(dir = '.'): void {
+  const lockPath = path.resolve(dir, PROCESS_LOCK_FILE);
   if (fs.existsSync(lockPath) && !isStale(lockPath)) {
     throw lockedError(lockPath);
   }
 }
 
 /**
- * Prevents two pici processes from swapping files in the same directory at once.
+ * Prevents two pici processes from swapping files in the same directory at once. In a
+ * workspace it is taken at the root, so that runs in two of its members cannot overlap.
  * A lock left behind by a dead process is taken over. Returns a release function.
  */
-export function acquireWorkspaceLock(): () => void {
-  const lockPath = path.resolve(PROCESS_LOCK_FILE);
+export function acquireWorkspaceLock(dir = '.'): () => void {
+  const lockPath = path.resolve(dir, PROCESS_LOCK_FILE);
 
   if (!createExclusively(lockPath)) {
     const stale = isStale(lockPath);

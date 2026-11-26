@@ -4,7 +4,8 @@ import { installPackages, FORWARDED_SIGNALS } from './package-manager';
 import { withWorkspace } from './restore';
 import { NPM_INSTALL_ARGS } from './constants';
 import { useProject } from '../test/helpers/in-process';
-import { ORIGINAL_FILES, waitFor } from '../test/helpers/project';
+import { ORIGINAL_FILES, snapshot, waitFor } from '../test/helpers/project';
+import { loadLockfile } from './lockfile';
 
 const context = useProject();
 const PACKAGES = [{ name: 'foo', version: '^1.0.0' }];
@@ -84,6 +85,7 @@ describe('installPackages while npm runs', () => {
     const render = vi.fn(() => '{}');
     const lockfile = {
       file: 'package-lock.json',
+      path: context.project.resolve('package-lock.json'),
       manager: 'npm' as const,
       pin: () => undefined,
       render,
@@ -245,5 +247,148 @@ describe('installPackages preconditions', () => {
     Object.keys(ORIGINAL_FILES).forEach(name => fs.rmSync(name));
     await run();
     expect(context.project.snapshot()).toEqual({});
+  });
+});
+
+describe('installPackages in a workspace member', () => {
+  const MEMBER = 'packages/app';
+  const ROOT_FILES: Record<string, string> = {
+    'package.json':
+      '{"name": "root", "private": true, "workspaces": ["packages/*"],\n' +
+      ' "dependencies": {"direct": "^1.0.0"},\n' +
+      ' "overrides": {"foo": "9.0.0", "direct": "1.0.0", "deep": "1.0.0"}}',
+    'package-lock.json':
+      '{"name": "root", "lockfileVersion": 3, "packages": {"": {"name": "root"},\n' +
+      ' "packages/app": {"name": "precious", "dependencies": {"foo": "^1.0.0"}}}}\n',
+    'yarn.lock': '# yarn lockfile v1\n',
+  };
+  const files = () => ({
+    root: context.project.snapshot(),
+    member: snapshot(context.project.resolve(MEMBER)),
+    other: snapshot(context.project.resolve('packages/other')),
+  });
+  const ORIGINAL = { root: ROOT_FILES, member: ORIGINAL_FILES, other: { 'package.json': '{}' } };
+  const workspaceRun = () =>
+    withWorkspace(workspace =>
+      installPackages(PACKAGES, {
+        npmOutputToStderr: true,
+        workspace,
+        lockfile: loadLockfile(undefined, workspace),
+      })
+    );
+
+  beforeEach(() => {
+    Object.keys(ORIGINAL_FILES).forEach(name => fs.rmSync(context.project.resolve(name)));
+    Object.entries(ROOT_FILES).forEach(([name, content]) => context.project.write(name, content));
+    Object.entries(ORIGINAL_FILES).forEach(([name, content]) =>
+      context.project.write(`${MEMBER}/${name}`, content)
+    );
+    context.project.write('packages/other/package.json', '{}');
+    process.env.FAKE_NPM_ROOT = context.project.dir;
+    process.chdir(MEMBER);
+  });
+
+  it("swaps the member's and the root's files, and restores them", async () => {
+    context.project.write(`${MEMBER}/node_modules/kept/package.json`, {
+      name: 'kept',
+      version: '2.0.0',
+    });
+
+    await workspaceRun();
+
+    const [call] = context.project.npmCalls();
+    expect(JSON.parse(call.files['package.json'])).toEqual({
+      name: 'precious',
+      version: '1.0.0',
+      private: true,
+      piciTemp: true,
+      dependencies: { foo: '^1.0.0', kept: '2.0.0' },
+    });
+    expect(JSON.parse(call.rootFiles!['package.json'])).toEqual({
+      name: 'root',
+      private: true,
+      workspaces: ['packages/*'],
+      dependencies: { direct: '^1.0.0' },
+      piciTemp: true,
+      overrides: { foo: '^1.0.0', direct: '1.0.0', deep: '1.0.0' },
+    });
+    const lock = JSON.parse(call.rootFiles!['package-lock.json']);
+    expect(lock).toMatchObject({ name: 'root', piciTemp: true });
+    expect(lock.packages['packages/app'].dependencies).toEqual({ foo: '^1.0.0', kept: '2.0.0' });
+    expect(lock.packages['packages/app/node_modules/kept']).toEqual({ version: '2.0.0' });
+    expect(Object.keys(call.rootFiles!).sort()).toEqual([
+      '.pici.lock',
+      'package-lock.json',
+      'package-lock.json.pici.backup',
+      'package.json',
+      'package.json.pici.backup',
+      'yarn.lock.pici.backup',
+    ]);
+    expect(Object.keys(call.files)).toContain('yarn.lock.pici.backup');
+    expect(files()).toEqual(ORIGINAL);
+    expect(context.stdout.join('\n')).toContain('Installing into the workspace root at ../..');
+  });
+
+  it('leaves a member without a name nameless, so that npm links it under its folder', async () => {
+    context.project.write(`${MEMBER}/package.json`, { version: '2.0.0' });
+    await workspaceRun();
+    const stub = JSON.parse(context.project.npmCalls()[0].files['package.json']);
+    expect(stub).not.toHaveProperty('name');
+    expect(stub.version).toBe('2.0.0');
+  });
+
+  it('restores the root after npm rewrites its files', async () => {
+    process.env.FAKE_NPM_MODE = 'rewrite-root';
+    await workspaceRun();
+    expect(files()).toEqual(ORIGINAL);
+  });
+
+  it('restores the root after npm fails', async () => {
+    process.env.FAKE_NPM_EXIT = '3';
+    await expect(workspaceRun()).rejects.toMatchObject({ code: 'NPM_FAILED', exitCode: 3 });
+    expect(files()).toEqual(ORIGINAL);
+  });
+
+  it('restores the root after pici is interrupted', async () => {
+    process.env.FAKE_NPM_MODE = 'hang';
+    const result = workspaceRun().catch(err => err);
+    await waitFor(() => fs.existsSync(context.project.readyFile));
+
+    process.emit('SIGTERM', 'SIGTERM');
+
+    await expect(result).resolves.toMatchObject({ code: 'INTERRUPTED' });
+    expect(files()).toEqual(ORIGINAL);
+  });
+
+  it('creates no lock file in a root that has none', async () => {
+    fs.rmSync(context.project.resolve('package-lock.json'));
+    fs.rmSync(context.project.resolve('yarn.lock'));
+    const before = files();
+
+    await withWorkspace(workspace => installPackages(PACKAGES, { workspace }));
+
+    expect(Object.keys(context.project.npmCalls()[0].rootFiles!)).not.toContain(
+      'package-lock.json'
+    );
+    expect(files()).toEqual(before);
+  });
+
+  it.each([['package.json'], ['packages/other/package.json']])(
+    'refuses to run over a leftover backup of %s',
+    async name => {
+      context.project.write(`${name}.pici.backup`, 'only good copy');
+      const before = files();
+
+      await expect(workspaceRun()).rejects.toMatchObject({ code: 'RESTORE_REQUIRED' });
+
+      expect(files()).toEqual(before);
+      expect(context.project.npmCalls()).toEqual([]);
+    }
+  );
+
+  it('refuses to run while the root is locked', async () => {
+    context.project.write('.pici.lock', `${process.pid}`);
+    await expect(workspaceRun()).rejects.toMatchObject({ code: 'LOCKED' });
+    expect(context.project.npmCalls()).toEqual([]);
   });
 });

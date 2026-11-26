@@ -2,7 +2,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import { createProject, type Project } from '../helpers/project';
+import * as fs from 'node:fs';
+import { createProject, snapshot, type Project } from '../helpers/project';
 import { startRegistry } from '../helpers/registry';
 
 const CLI = path.resolve(__dirname, '../../dist/index.js');
@@ -80,9 +81,9 @@ async function install(...args: string[]) {
   return result.output;
 }
 
-const installed = (name: string): string | undefined =>
-  project.exists(`node_modules/${name}/package.json`)
-    ? project.readJson(`node_modules/${name}/package.json`).version
+const installed = (name: string, at = ''): string | undefined =>
+  project.exists(`${at}node_modules/${name}/package.json`)
+    ? project.readJson(`${at}node_modules/${name}/package.json`).version
     : undefined;
 
 const MAIN = {
@@ -371,5 +372,174 @@ describe('options for npm after --', { timeout: 60000 }, () => {
     expect(status).toBe(2);
     expect(output.error.message).toContain("Cannot pass '--save' to npm");
     expect(project.exists('node_modules')).toBe(false);
+  });
+});
+
+describe('in a workspace member', { timeout: 60000 }, () => {
+  const APP = 'packages/app';
+  const ROOT = {
+    name: 'root',
+    private: true,
+    workspaces: ['packages/*'],
+    dependencies: { other: '^1.0.0' },
+  };
+  const APP_MANIFEST = {
+    name: 'app',
+    version: '1.0.0',
+    dependencies: { lib: '^1.0.0', '@scope/lib': '^1.0.0', b: '^1.0.0' },
+  };
+  const B = { name: 'b', version: '1.0.0', dependencies: { other: '^1.0.0' } };
+  const DIRS = ['', APP, 'packages/b'];
+
+  beforeEach(() => {
+    project.write('package.json', ROOT);
+    project.write(`${APP}/package.json`, APP_MANIFEST);
+    project.write('packages/b/package.json', B);
+  });
+
+  /** Files of the root and of every member. */
+  const files = () => DIRS.map(dir => snapshot(project.resolve(dir)));
+
+  async function picin(...args: string[]) {
+    const before = files();
+    const result = await exec(process.execPath, [CLI, '--json', ...args], project.resolve(APP));
+    expect(files()).toEqual(before);
+    return { ...result, output: JSON.parse(result.stdout) };
+  }
+
+  async function installIn(...args: string[]) {
+    const result = await picin('install', ...args);
+    expect(result.status, result.stderr).toBe(0);
+    return result.output;
+  }
+
+  /** The top of the root's node_modules. */
+  const topLevel = () =>
+    fs
+      .readdirSync(project.resolve('node_modules'))
+      .filter(name => !name.startsWith('.'))
+      .flatMap(name =>
+        name.startsWith('@')
+          ? fs.readdirSync(project.resolve(`node_modules/${name}`)).map(n => `${name}/${n}`)
+          : [name]
+      )
+      .sort();
+
+  /** Real npm locks old versions for the member, then the member goes back to its ranges. */
+  async function createWorkspaceNpmLock() {
+    project.write('package.json', { ...ROOT, overrides: { deep: '1.0.0' } });
+    project.write(`${APP}/package.json`, {
+      ...APP_MANIFEST,
+      dependencies: { lib: '1.0.0', '@scope/lib': '1.0.0', b: '^1.0.0' },
+    });
+    const args = ['install', '--package-lock-only', '--no-audit', '--no-fund'];
+    const result = await exec('npm', args);
+    expect(result.status, result.stderr).toBe(0);
+    project.write('package.json', ROOT);
+    project.write(`${APP}/package.json`, APP_MANIFEST);
+    const lock = project.readJson('package-lock.json');
+    expect(lock.packages['node_modules/deep'].version).toBe('1.0.0');
+    lock.packages[APP].dependencies = APP_MANIFEST.dependencies;
+    project.write('package-lock.json', lock);
+  }
+
+  // With a yarn.lock, npm pins transitive packages only while node_modules is empty.
+  const WORKSPACE_LOCKS: Array<[string, () => Promise<void> | void, string, string | undefined]> = [
+    ['npm', createWorkspaceNpmLock, '../../package-lock.json', '1.0.0'],
+    ['Yarn 1', () => project.write('yarn.lock', YARN_1), '../../yarn.lock', undefined],
+  ];
+
+  it('installs only the requested packages into the root without a lock', async () => {
+    const output = await installIn('lib');
+    expect(output).toMatchObject({
+      lockfile: null,
+      packages: [{ name: 'lib', version: '^1.0.0' }],
+    });
+    expect(topLevel()).toEqual(['app', 'deep', 'lib']);
+    expect([installed('lib'), installed('deep')]).toEqual(['1.1.0', '1.2.0']);
+    expect(fs.lstatSync(project.resolve('node_modules/app')).isSymbolicLink()).toBe(true);
+  });
+
+  describe.each(WORKSPACE_LOCKS)('with an %s lock at the root', (_name, createLock, file, deep) => {
+    beforeEach(() => createLock());
+
+    it('pins requested and transitive packages, and installs nothing else', async () => {
+      const output = await installIn('lib', '@scope/lib');
+      expect(output).toMatchObject({
+        lockfile: file,
+        packages: [
+          { name: 'lib', version: '1.0.0' },
+          { name: '@scope/lib', version: '1.0.0' },
+        ],
+      });
+      expect(topLevel()).toEqual(['@scope/lib', 'app', 'deep', 'lib']);
+      for (const [name, version] of Object.entries(OLD)) {
+        expect(installed(name), name).toBe(version);
+      }
+    });
+
+    it('lets an explicit version win, keeping the transitive pin', async () => {
+      await installIn('lib@1.1.0');
+      expect([installed('lib'), installed('deep')]).toEqual(['1.1.0', '1.0.0']);
+    });
+
+    it('reports the pin on a dry run and changes nothing', async () => {
+      const output = await installIn('lib', '--dry-run');
+      expect(output).toMatchObject({
+        lockfile: file,
+        packages: [{ name: 'lib', version: '1.0.0' }],
+      });
+      expect(project.exists('node_modules')).toBe(false);
+    });
+
+    it('keeps what is already installed in the root and in the member', async () => {
+      // A full install of the workspace, with `other` nested in the member.
+      const lock = fs.readFileSync(project.resolve(file.slice(6)));
+      project.write('package.json', { ...ROOT, dependencies: { other: '1.1.0' } });
+      project.write(`${APP}/package.json`, { ...APP_MANIFEST, dependencies: { other: '1.0.0' } });
+      fs.rmSync(project.resolve(file.slice(6)));
+      const result = await exec('npm', ['install', '--no-save', '--no-audit', '--no-fund']);
+      expect(result.status, result.stderr).toBe(0);
+      project.write('package.json', ROOT);
+      project.write(`${APP}/package.json`, APP_MANIFEST);
+      fs.writeFileSync(project.resolve(file.slice(6)), lock);
+      expect([installed('other'), installed('other', `${APP}/`)]).toEqual(['1.1.0', '1.0.0']);
+
+      await installIn('lib');
+
+      expect(installed('lib')).toBe('1.0.0');
+      expect(installed('deep')).toBe(deep || installed('deep'));
+      expect([installed('other'), installed('other', `${APP}/`)]).toEqual(['1.1.0', '1.0.0']);
+      expect(topLevel()).toEqual(['app', 'b', 'deep', 'lib', 'other']);
+    });
+  });
+
+  it('applies the overrides of the root', async () => {
+    project.write('package.json', { ...ROOT, overrides: { deep: '1.1.0', lib: '1.0.0' } });
+    await installIn('lib@1.1.0');
+    expect([installed('lib'), installed('deep')]).toEqual(['1.1.0', '1.1.0']);
+  });
+
+  it('applies the resolutions of the root on top of its Yarn lock', async () => {
+    project.write('package.json', { ...ROOT, resolutions: { deep: '1.1.0' } });
+    project.write('yarn.lock', YARN_1);
+    await installIn('lib');
+    expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.1.0']);
+  });
+
+  it('takes versions from the member, not the root', async () => {
+    project.write('package.json', { ...ROOT, dependencies: { lib: '1.0.0', other: '^1.0.0' } });
+    const result = await picin('install', 'other');
+    expect(result.output.error.code).toBe('PACKAGE_NOT_FOUND');
+    expect(await installIn('lib', '--dry-run')).toMatchObject({
+      packages: [{ name: 'lib', version: '^1.0.0' }],
+    });
+  });
+
+  it('refuses while another pici process uses the workspace root', async () => {
+    project.write('.pici.lock', `${process.pid}\n`);
+    const result = await picin('install', 'lib');
+    expect(result.output.error.code).toBe('LOCKED');
+    fs.rmSync(project.resolve('.pici.lock'));
   });
 });

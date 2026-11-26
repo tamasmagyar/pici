@@ -11,11 +11,20 @@ import {
 import { describeBackup, readJsonFile, unstashFile, type FileBackup } from './file-utils';
 import { PiciError } from './errors';
 import { acquireWorkspaceLock, assertNotLocked } from './workspace-lock';
+import { findWorkspace, type Workspace } from './workspace';
+import { displayPath } from './lockfile';
 
 export const MANAGED_FILES: readonly string[] = [MAIN_PACKAGE_FILE, ...LOCK_FILES];
 
-export function findLeftoverBackups(): FileBackup[] {
-  return MANAGED_FILES.map(describeBackup).filter(backup => fs.existsSync(backup.backupPath));
+/** The files pici may have swapped: the project's and, in a workspace, the root's and members'. */
+function managedPaths(workspace: Workspace): string[] {
+  return workspace.dirs.flatMap(dir => MANAGED_FILES.map(file => path.join(dir, file)));
+}
+
+export function findLeftoverBackups(workspace: Workspace = findWorkspace()): FileBackup[] {
+  return managedPaths(workspace)
+    .map(describeBackup)
+    .filter(backup => fs.existsSync(backup.backupPath));
 }
 
 /** Recognises the files pici puts in place while npm runs. */
@@ -34,15 +43,19 @@ function isTemporary(filePath: string): boolean {
 }
 
 /** Temporary files with no original, left by a killed run in a directory that had none. */
-function findOrphans(): string[] {
-  return MANAGED_FILES.map(describeBackup)
+function findOrphans(workspace: Workspace): string[] {
+  return managedPaths(workspace)
+    .map(describeBackup)
     .filter(file => file.exists && !fs.existsSync(file.backupPath))
     .map(file => file.originalPath)
     .filter(isTemporary);
 }
 
-function assertNoLeftovers(): void {
-  const leftovers = [...findLeftoverBackups().map(b => b.backupPath), ...findOrphans()];
+function assertNoLeftovers(workspace: Workspace): void {
+  const leftovers = [
+    ...findLeftoverBackups(workspace).map(b => b.backupPath),
+    ...findOrphans(workspace),
+  ];
   if (leftovers.length > 0) {
     const paths = leftovers.join(', ');
     throw new PiciError(
@@ -53,24 +66,25 @@ function assertNoLeftovers(): void {
 }
 
 /**
- * Runs `action` with exclusive use of the directory, once the files in it are known to be
- * the user's own. Reading package.json outside of this could see another run's stub.
- * A read-only action only checks, and leaves no lock file.
+ * Runs `action` with exclusive use of the directory (in a workspace, of the root), once the
+ * files are known to be the user's own. Reading package.json outside of this could see
+ * another run's stub. A read-only action only checks, and leaves no lock file.
  */
 export async function withWorkspace<T>(
-  action: () => Promise<T>,
+  action: (workspace: Workspace) => Promise<T>,
   { readOnly = false }: { readOnly?: boolean } = {}
 ): Promise<T> {
+  const workspace = findWorkspace();
   let release: (() => void) | undefined;
   if (readOnly) {
-    assertNotLocked();
+    assertNotLocked(workspace.root);
   } else {
-    release = acquireWorkspaceLock();
+    release = acquireWorkspaceLock(workspace.root);
   }
 
   try {
-    assertNoLeftovers();
-    return await action();
+    assertNoLeftovers(workspace);
+    return await action(workspace);
   } finally {
     release?.();
   }
@@ -84,14 +98,16 @@ function isConflict(backup: FileBackup): boolean {
 /**
  * Recovers from a run that was killed before it could clean up (SIGKILL, power loss).
  * All or nothing: if any file changed since then, nothing is touched.
- * Returns the names of the restored files.
+ * Run in a workspace root or member, it covers the root and every member.
+ * Returns the restored files, relative to the current directory.
  */
 export function restoreBackups({ dryRun = false }: { dryRun?: boolean } = {}): string[] {
-  const release = dryRun ? undefined : acquireWorkspaceLock();
+  const workspace = findWorkspace();
+  const release = dryRun ? undefined : acquireWorkspaceLock(workspace.root);
 
   try {
-    const backups = findLeftoverBackups();
-    const orphans = findOrphans();
+    const backups = findLeftoverBackups(workspace);
+    const orphans = findOrphans(workspace);
     const conflicts = backups.filter(isConflict);
 
     if (conflicts.length > 0) {
@@ -110,12 +126,12 @@ export function restoreBackups({ dryRun = false }: { dryRun?: boolean } = {}): s
       for (const orphan of orphans) {
         fs.rmSync(orphan, { force: true });
       }
-      for (const file of MANAGED_FILES) {
-        fs.rmSync(path.resolve(`${file}${TEMP_SUFFIX}`), { force: true });
+      for (const file of managedPaths(workspace)) {
+        fs.rmSync(`${file}${TEMP_SUFFIX}`, { force: true });
       }
     }
 
-    return backups.map(backup => path.basename(backup.originalPath));
+    return backups.map(backup => displayPath(backup.originalPath));
   } finally {
     release?.();
   }

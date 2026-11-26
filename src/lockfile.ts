@@ -6,16 +6,25 @@ import { logWarn } from './logger';
 import { errorMessage } from './errors';
 import type { InstalledPackages } from './installed';
 import { isRegistryRange, normalizeRange } from './version-spec';
+import type { Workspace } from './workspace';
+
+/** How a path is shown to the user: relative to the current directory. */
+export function displayPath(filePath: string): string {
+  return path.relative(process.cwd(), filePath).split(path.sep).join('/');
+}
 
 export interface Lockfile {
   /** File name, e.g. `yarn.lock`. */
   file: string;
+  /** Absolute path; in a workspace member, the lock file of the workspace root. */
+  path: string;
   manager: 'npm' | 'yarn';
   /** The exact version locked for a dependency declared as `name@range`, if there is one. */
   pin(name: string, range: string): string | undefined;
   /**
    * Contents of the temporary lock that tells npm which transitive versions to use, and
-   * that the packages already installed are to stay as they are.
+   * that the packages already installed are to stay as they are. In a workspace member,
+   * `stub` is the member's temporary package.json.
    */
   render(stub: Record<string, unknown>, installed?: InstalledPackages): string;
 }
@@ -28,31 +37,44 @@ const DEPENDENCY_FIELDS = [
 ];
 const UNSUPPORTED_LOCK_FILES = ['pnpm-lock.yaml', 'bun.lock', 'bun.lockb'];
 
-function parseNpmLock(file: string, content: string): Lockfile {
+/**
+ * Reads an npm lock file. For a workspace member, `member` is its path in the root (the key
+ * of its entry in `packages`), and its dependencies are found the way Node resolves them:
+ * nested in the member's node_modules, else hoisted to the root's.
+ */
+function parseNpmLock(file: string, filePath: string, content: string, member: string): Lockfile {
   const lock: unknown = JSON.parse(content.replace(/^\uFEFF/, ''));
   if (!isPlainObject(lock) || typeof lock.lockfileVersion !== 'number') {
     throw new Error('not an npm lock file');
   }
   const packages = isPlainObject(lock.packages) ? lock.packages : {};
-  const root = isPlainObject(packages['']) ? packages[''] : {};
+  const project = isPlainObject(packages[member]) ? packages[member] : {};
+  const locations = (name: string) =>
+    member ? [`${member}/node_modules/${name}`, `node_modules/${name}`] : [`node_modules/${name}`];
 
   return {
     file,
+    path: filePath,
     manager: 'npm',
     pin(name, range) {
       const isCurrent = DEPENDENCY_FIELDS.some(field => {
-        const deps = root[field];
+        const deps = project[field];
         return isPlainObject(deps) && typeof deps[name] === 'string' && deps[name] === range;
       });
-      const entry = packages[`node_modules/${name}`];
-      if (!isCurrent || !isPlainObject(entry) || entry.link || !isRegistryRange(range)) {
+      const entry = locations(name)
+        .map(key => packages[key])
+        .find(isPlainObject);
+      if (!isCurrent || !entry || entry.link || !isRegistryRange(range)) {
         return undefined;
       }
       return typeof entry.version === 'string' ? entry.version : undefined;
     },
     render(stub, installed = {}) {
       const { [TEMP_MARKER]: _marker, private: _private, ...temporaryRoot } = stub;
-      const copy: Record<string, unknown> = { ...lock, name: stub.name, version: stub.version };
+      // The root of a workspace stays as it is; only the member's entry is replaced.
+      const copy: Record<string, unknown> = member
+        ? { ...lock }
+        : { ...lock, name: stub.name, version: stub.version };
       if (isPlainObject(lock.packages)) {
         // Installed packages are described as they are now, not as the lock says.
         const replaced = Object.values(installed).map(
@@ -64,13 +86,19 @@ function parseNpmLock(file: string, content: string): Lockfile {
         copy.packages = {
           ...Object.fromEntries(kept),
           ...Object.assign({}, ...Object.values(installed).map(({ lockEntries }) => lockEntries)),
-          '': temporaryRoot,
+          [member]: member ? { ...withoutDependencies(project), ...temporaryRoot } : temporaryRoot,
         };
       }
       copy[TEMP_MARKER] = true;
       return JSON.stringify(copy, null, 2) + '\n';
     },
   };
+}
+
+function withoutDependencies(entry: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(entry).filter(([key]) => !DEPENDENCY_FIELDS.includes(key))
+  );
 }
 
 interface YarnEntry {
@@ -139,7 +167,7 @@ function renderAsYarnV1(entries: readonly YarnEntry[]): string {
   return `# yarn lockfile v1\n\n\n${blocks.join('\n')}`;
 }
 
-function parseYarnLock(file: string, content: string): Lockfile {
+function parseYarnLock(file: string, filePath: string, content: string): Lockfile {
   const isModern = /^__metadata:/m.test(content);
   if (!isModern && !/^# yarn lockfile v1/m.test(content)) {
     throw new Error('not a Yarn lock file');
@@ -157,6 +185,7 @@ function parseYarnLock(file: string, content: string): Lockfile {
 
   return {
     file,
+    path: filePath,
     manager: 'yarn',
     pin: (name, range) =>
       isRegistryRange(range) ? versions.get(`${name}@${normalizeRange(range)}`) : undefined,
@@ -171,23 +200,30 @@ function candidates(packageManager: unknown): string[] {
 }
 
 /**
- * Finds the lock file to take versions from. One that cannot be used is reported and
- * ignored, because pici can still install from the ranges in package.json.
+ * Finds the lock file to take versions from: in a workspace member, the one at the root.
+ * One that cannot be used is reported and ignored, because pici can still install from the
+ * ranges in package.json.
  */
-export function loadLockfile(packageManager?: unknown): Lockfile | null {
+export function loadLockfile(
+  packageManager?: unknown,
+  { root = '.', member = '' }: Partial<Pick<Workspace, 'root' | 'member'>> = {}
+): Lockfile | null {
   for (const file of candidates(packageManager)) {
-    if (!fs.existsSync(path.resolve(file))) {
+    const filePath = path.resolve(root, file);
+    if (!fs.existsSync(filePath)) {
       continue;
     }
     try {
-      const content = fs.readFileSync(path.resolve(file), 'utf-8');
-      return file === 'yarn.lock' ? parseYarnLock(file, content) : parseNpmLock(file, content);
+      const content = fs.readFileSync(filePath, 'utf-8');
+      return file === 'yarn.lock'
+        ? parseYarnLock(file, filePath, content)
+        : parseNpmLock(file, filePath, content, member);
     } catch (err) {
-      logWarn(`Ignoring ${file}: ${errorMessage(err)}`);
+      logWarn(`Ignoring ${displayPath(filePath)}: ${errorMessage(err)}`);
     }
   }
 
-  const unsupported = UNSUPPORTED_LOCK_FILES.find(file => fs.existsSync(path.resolve(file)));
+  const unsupported = UNSUPPORTED_LOCK_FILES.find(file => fs.existsSync(path.resolve(root, file)));
   if (unsupported) {
     logWarn(`${unsupported} is not supported; versions come from the ranges in package.json.`);
   }

@@ -1,9 +1,11 @@
 // Makes individual filesystem calls fail to prove that no failure point loses user files.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import * as fs from 'node:fs';
 import { installPackages } from '../src/package-manager';
 import { withWorkspace } from '../src/restore';
 import { useProject } from './helpers/in-process';
-import { ORIGINAL_FILES } from './helpers/project';
+import { ORIGINAL_FILES, snapshot } from './helpers/project';
+import { loadLockfile } from '../src/lockfile';
 
 const fault = vi.hoisted(() => ({
   shouldFail: (_operation: string, _target: string): boolean => false,
@@ -76,5 +78,71 @@ describe('a filesystem failure never loses files', () => {
 
     const { 'yarn.lock': yarnLock, ...others } = ORIGINAL_FILES;
     expect(context.project.snapshot()).toEqual({ ...others, 'yarn.lock.pici.backup': yarnLock });
+  });
+});
+
+describe('in a workspace member, a filesystem failure never loses files', () => {
+  const ROOT_FILES: Record<string, string> = {
+    'package.json': '{"workspaces": ["packages/*"], "resolutions": {"deep": "1"}}',
+    'package-lock.json': '{"lockfileVersion": 3}\r\n',
+    'yarn.lock': '# yarn lockfile v1\n',
+  };
+  const files = () => ({
+    root: context.project.snapshot(),
+    member: snapshot(context.project.resolve('packages/app')),
+  });
+  const ORIGINAL = { root: ROOT_FILES, member: ORIGINAL_FILES };
+  const runInMember = () =>
+    withWorkspace(workspace =>
+      installPackages([{ name: 'foo', version: '1' }], {
+        npmOutputToStderr: true,
+        workspace,
+        lockfile: loadLockfile(undefined, workspace),
+      })
+    );
+
+  beforeEach(() => {
+    Object.entries(ROOT_FILES).forEach(([name, content]) => context.project.write(name, content));
+    fs.rmSync(context.project.resolve('npm-shrinkwrap.json'));
+    Object.entries(ORIGINAL_FILES).forEach(([name, content]) =>
+      context.project.write(`packages/app/${name}`, content)
+    );
+    process.chdir('packages/app');
+  });
+
+  it.each([
+    ['writing the root stub', 'write', 'project/package.json.pici.temp'],
+    ['backing up the root package.json', 'rename', 'project/package.json.pici.backup'],
+    ['backing up the root lock', 'rename', 'project/package-lock.json.pici.backup'],
+    ['backing up the member package.json', 'rename', 'app/package.json.pici.backup'],
+    ['moving the root stub into place', 'rename', 'project/package.json'],
+    ['moving the temporary lock into place', 'rename', 'project/package-lock.json'],
+    ['moving the member stub into place', 'rename', 'app/package.json'],
+  ])('when %s fails', async (_label, operation, suffix) => {
+    let injected = false;
+    fault.shouldFail = (op, target) => {
+      const hit = !injected && op === operation && target.endsWith(suffix);
+      injected = injected || hit;
+      return hit;
+    };
+
+    await expect(runInMember()).rejects.toThrow('injected');
+
+    expect(injected).toBe(true);
+    expect(files()).toEqual(ORIGINAL);
+  });
+
+  it('when restoring the root package.json fails, the rest is restored and the backup kept', async () => {
+    let renames = 0;
+    fault.shouldFail = (op, target) =>
+      op === 'rename' && target.endsWith('project/package.json') && ++renames === 2;
+
+    await expect(runInMember()).rejects.toMatchObject({ code: 'RESTORE_FAILED' });
+
+    const { 'package.json': main, ...others } = ROOT_FILES;
+    expect(files()).toEqual({
+      root: { ...others, 'package.json': expect.any(String), 'package.json.pici.backup': main },
+      member: ORIGINAL_FILES,
+    });
   });
 });

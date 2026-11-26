@@ -315,6 +315,60 @@ describe('run: install with a lock file', () => {
   });
 });
 
+describe('run: install in a workspace member', () => {
+  const ROOT = {
+    private: true,
+    workspaces: ['packages/*'],
+    packageManager: 'yarn@1.22.22',
+    dependencies: { foo: '9.9.9' },
+    resolutions: { deep: '1.0.0' },
+  };
+  const YARN = '# yarn lockfile v1\n\nfoo@1.2.3:\n  version "1.2.3"\n';
+
+  beforeEach(() => {
+    context.project.write('package.json', ROOT);
+    context.project.write('package-lock.json', { lockfileVersion: 3 });
+    context.project.write('yarn.lock', YARN);
+    context.project.write('packages/app/package.json', MAIN);
+    process.chdir('packages/app');
+  });
+
+  it("takes versions from the member's package.json and the root's lock", async () => {
+    const { output } = await runJson('install', 'foo');
+    expect(output).toMatchObject({
+      ok: true,
+      packages: [{ name: 'foo', version: '1.2.3' }],
+      lockfile: '../../yarn.lock',
+    });
+    const [call] = context.project.npmCalls();
+    expect(JSON.parse(call.files['package.json']).dependencies).toEqual({ foo: '1.2.3' });
+    expect(context.project.readJson('package.json')).toEqual(ROOT);
+    expect(context.project.read('yarn.lock')).toBe(YARN);
+  });
+
+  it('names the lock of the root in warnings', async () => {
+    expect(await run(['install', 'bar'])).toBe(0);
+    expect(context.stderr.join()).toContain("../../yarn.lock has no version for 'bar@2.0.0'");
+  });
+
+  it('restores the files of the root and the members, from either', async () => {
+    context.project.write('npm-shrinkwrap.json.pici.backup', 's');
+    context.project.write('packages/web/package.json.pici.backup', 'w');
+    expect((await runJson('install', 'foo')).output.error.code).toBe('RESTORE_REQUIRED');
+
+    expect((await runJson('restore', '--dry-run')).output.restored).toEqual([
+      '../../npm-shrinkwrap.json',
+      '../web/package.json',
+    ]);
+    process.chdir(context.project.dir);
+    expect((await runJson('restore')).output.restored).toEqual([
+      'npm-shrinkwrap.json',
+      'packages/web/package.json',
+    ]);
+    expect(context.project.read('packages/web/package.json')).toBe('w');
+  });
+});
+
 describe('run: install of versions npm cannot use', () => {
   it.each(['workspace:*', 'catalog:'])('explains %s and does not run npm', async version => {
     context.project.write('package.json', { dependencies: { foo: version } });

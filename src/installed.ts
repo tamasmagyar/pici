@@ -1,14 +1,16 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isPlainObject } from './file-utils';
+import type { Workspace } from './workspace';
 
 /** A package already in node_modules that npm has to keep. */
 export interface InstalledPackage {
   /** What to put in the temporary package.json, so npm sees the package as wanted. */
   spec: string;
   /**
-   * Its entries in the temporary npm lock, keyed by path, nested dependencies included, so
-   * npm sees it as already resolved and leaves it as it is.
+   * Its entries in the temporary npm lock, keyed by path from the workspace root (or the
+   * project), nested dependencies included, so npm sees it as already resolved and leaves
+   * it as it is.
    */
   lockEntries: Record<string, unknown>;
 }
@@ -56,32 +58,40 @@ function topLevelDirs(root: string): string[] {
   return dirs;
 }
 
+const relativeTo = (from: string, to: string) =>
+  path.relative(fs.realpathSync(from), to).split(path.sep).join('/');
+
 /** A link, such as a workspace member: npm recreates it for a `file:` dependency on its target. */
-function describeLink(key: string): InstalledPackage | undefined {
+function describeLink(dir: string, key: string, root: string): InstalledPackage | undefined {
   let target: string;
   try {
-    target = fs.realpathSync(path.resolve(key));
+    target = fs.realpathSync(path.resolve(NODE_MODULES, dir));
     if (!fs.statSync(target).isDirectory()) return undefined;
   } catch {
     return undefined; // broken link
   }
-  const relative = path.relative(fs.realpathSync('.'), target).split(path.sep).join('/');
+  const relative = relativeTo('.', target);
   if (!relative) {
     return undefined; // the project itself
   }
   return {
     spec: `file:${relative}`,
-    lockEntries: { [key]: { resolved: relative, link: true } },
+    // The lock lives in the root, so its paths are relative to that.
+    lockEntries: { [key]: { resolved: relativeTo(root, target), link: true } },
   };
 }
 
-function describe(dir: string, recorded: Record<string, unknown>): InstalledPackage | undefined {
-  const key = `${NODE_MODULES}/${dir}`;
-  if (fs.lstatSync(path.resolve(key)).isSymbolicLink()) {
-    return describeLink(key);
+function describe(
+  dir: string,
+  recorded: Record<string, unknown>,
+  { root, member }: Pick<Workspace, 'root' | 'member'>
+): InstalledPackage | undefined {
+  const key = `${member ? `${member}/` : ''}${NODE_MODULES}/${dir}`;
+  if (fs.lstatSync(path.resolve(NODE_MODULES, dir)).isSymbolicLink()) {
+    return describeLink(dir, key, root);
   }
 
-  const manifest = readJson(path.resolve(key, 'package.json'));
+  const manifest = readJson(path.resolve(NODE_MODULES, dir, 'package.json'));
   const { name, version } = manifest || {};
   if (typeof name !== 'string' || typeof version !== 'string' || !version) {
     return undefined;
@@ -99,23 +109,31 @@ function describe(dir: string, recorded: Record<string, unknown>): InstalledPack
 
   const resolved = current?.resolved;
   if (typeof resolved === 'string' && !REGISTRY_TARBALL.test(resolved)) {
-    return { spec: resolved, lockEntries }; // git, a local folder or a tarball URL
+    // git, a local file or a tarball URL. A local path in a workspace is relative to the root.
+    const spec =
+      member && resolved.startsWith('file:')
+        ? `file:${relativeTo('.', path.resolve(root, resolved.slice('file:'.length)))}`
+        : resolved;
+    return { spec, lockEntries };
   }
   return { spec: name === dir ? version : `npm:${name}@${version}`, lockEntries };
 }
 
 /**
- * The packages at the top of node_modules. npm deletes whatever the temporary package.json
- * does not ask for, so pici asks for these as they are.
+ * The packages at the top of the project's node_modules. npm deletes whatever the temporary
+ * package.json does not ask for, so pici asks for these as they are. In a workspace member,
+ * that is its own node_modules: npm leaves the root's alone when it installs for a member.
  */
-export function readInstalledPackages(): InstalledPackages {
-  const root = path.resolve(NODE_MODULES);
-  const hidden = readJson(path.join(root, '.package-lock.json'));
+export function readInstalledPackages(
+  workspace: Pick<Workspace, 'root' | 'member'> = { root: '.', member: '' }
+): InstalledPackages {
+  // npm records what it installed in the root, with paths relative to it.
+  const hidden = readJson(path.resolve(workspace.root, NODE_MODULES, '.package-lock.json'));
   const recorded = isPlainObject(hidden?.packages) ? hidden.packages : {};
   const installed: InstalledPackages = {};
 
-  for (const dir of topLevelDirs(root)) {
-    const found = describe(dir, recorded);
+  for (const dir of topLevelDirs(path.resolve(NODE_MODULES))) {
+    const found = describe(dir, recorded, workspace);
     if (found) {
       installed[dir] = found;
     }

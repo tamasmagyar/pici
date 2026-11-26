@@ -28,6 +28,8 @@ Versions come from `npm-shrinkwrap.json`, `package-lock.json` or `yarn.lock` (Ya
 
 Packages already in `node_modules` are kept as they are.
 
+In a workspace member (`cd packages/app && pici install lib`), versions come from the member's `package.json`, pins from the lock file at the workspace root, and `overrides`/`resolutions` from the root's `package.json`. npm installs into the root, adding only the requested packages. The root's `package.json` and lock files are swapped and restored too; `pici restore` can be run in the root or any member, and `.pici.lock` is taken at the root. Paths in the result (`lockfile`, `restored`) are relative to the current directory, e.g. `../../package-lock.json`. If any member uses `workspace:` versions, npm fails (`NPM_FAILED`).
+
 `install` runs npm, including the lifecycle scripts of the installed packages. Do not run it on untrusted input; to install without running any scripts, add `-- --ignore-scripts`.
 
 ### Options for npm
@@ -99,7 +101,7 @@ Never delete `*.pici.backup` files: one may be the only copy of the original.
 
 - `yarn verify` runs lint, formatting, types and tests with coverage. CI also runs `scripts/smoke.mjs` on the oldest Node in `engines`, which is older than the test tools support, so `src/` and that script must not use Node or JavaScript APIs newer than that Node.
 - `src/` holds the code with unit tests next to it; `test/` holds end-to-end, fault-injection and docs tests. `test/e2e/lockfile.e2e.test.ts` runs real npm against a local registry.
-- Tests use real temporary directories and a fake `npm` on `PATH` (`test/helpers/fake-npm`). Do not mock `fs` except to inject failures.
-- Invariant: after any exit except SIGKILL, `package.json` and all lock files are byte-for-byte unchanged. Test every new failure path for it.
+- Tests use real temporary directories and a fake `npm` on `PATH` (`test/helpers/fake-npm`; set `FAKE_NPM_ROOT` to also record a workspace root's files). Do not mock `fs` except to inject failures.
+- Invariant: after any exit except SIGKILL, `package.json` and all lock files, including those of the workspace root when run in a member, are byte-for-byte unchanged. Test every new failure path for it.
 - Throw `PiciError` with a code; never call `process.exit`, which skips cleanup.
 - A new error code or option must be documented above; `test/docs.test.ts` enforces it.

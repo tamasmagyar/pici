@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { createProject, waitFor, ORIGINAL_FILES, type Project } from '../helpers/project';
+import { createProject, snapshot, waitFor, ORIGINAL_FILES, type Project } from '../helpers/project';
 
 const CLI = path.resolve(__dirname, '../../dist/index.js');
 const { version: ownVersion } = JSON.parse(
@@ -27,18 +27,18 @@ afterEach(() => {
   project.cleanup();
 });
 
-function pici(args: string[], env: Record<string, string> = {}) {
+function pici(args: string[], env: Record<string, string> = {}, cwd = project.dir) {
   return spawnSync(process.execPath, [CLI, ...args], {
-    cwd: project.dir,
+    cwd,
     env: project.fakeNpmEnv(env),
     encoding: 'utf-8',
   });
 }
 
 /** Starts pici in its own process group and waits until npm is running. */
-async function startHanging(mode = 'hang') {
+async function startHanging(mode = 'hang', cwd = project.dir) {
   const child = spawn(process.execPath, [CLI, 'install', 'foo'], {
-    cwd: project.dir,
+    cwd,
     env: project.fakeNpmEnv({ FAKE_NPM_MODE: mode }),
     detached: true,
     stdio: 'ignore',
@@ -158,5 +158,69 @@ describe('signals', () => {
     child.kill('SIGINT');
     await exited;
     expect(project.snapshot()).toEqual(ORIGINAL_FILES);
+  });
+});
+
+describe('in a workspace member', () => {
+  const MEMBER = 'packages/app';
+  const ROOT_FILES: Record<string, string> = {
+    'package.json': '{ "private": true,\r\n  "workspaces": { "packages": ["packages/*"] } }',
+    'package-lock.json': '{"lockfileVersion": 3, "packages": {}}\n',
+    'yarn.lock': ORIGINAL_FILES['yarn.lock'],
+  };
+  const files = () => ({
+    root: project.snapshot(),
+    member: snapshot(project.resolve(MEMBER)),
+    other: snapshot(project.resolve('packages/other')),
+  });
+  const ORIGINAL = { root: ROOT_FILES, member: ORIGINAL_FILES, other: { 'package.json': '{}' } };
+
+  beforeEach(() => {
+    project.cleanup();
+    project = createProject(ROOT_FILES);
+    Object.entries(ORIGINAL_FILES).forEach(([name, content]) =>
+      project.write(`${MEMBER}/${name}`, content)
+    );
+    project.write('packages/other/package.json', '{}');
+  });
+
+  it('restores the root and the member', () => {
+    const result = pici(['install', 'foo', '--json'], {}, project.resolve(MEMBER));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).lockfile).toBe('../../package-lock.json');
+    expect(files()).toEqual(ORIGINAL);
+  });
+
+  it.each([
+    ['the root', ''],
+    ['the member', MEMBER],
+    ['another member', 'packages/other'],
+  ])('recovers from SIGKILL through restore in %s', async (_label, dir) => {
+    const { child, exited } = await startHanging('hang', project.resolve(MEMBER));
+    process.kill(-child.pid!, 'SIGKILL');
+    await exited;
+    expect(project.readJson('package.json').piciTemp).toBe(true);
+    expect(project.readJson(`${MEMBER}/package.json`).piciTemp).toBe(true);
+
+    for (const cwd of ['', MEMBER, 'packages/other']) {
+      const retry = pici(['install', 'foo', '--json'], {}, project.resolve(cwd));
+      expect(JSON.parse(retry.stdout).error.code, cwd).toBe('RESTORE_REQUIRED');
+    }
+
+    const restore = pici(['restore', '--json'], {}, project.resolve(dir));
+    expect(restore.status, restore.stderr).toBe(0);
+    expect(JSON.parse(restore.stdout).restored).toHaveLength(7);
+    expect(files()).toEqual(ORIGINAL);
+  });
+
+  it('blocks a concurrent run in another member', async () => {
+    const { child, exited } = await startHanging('hang', project.resolve(MEMBER));
+
+    const second = pici(['install', 'bar', '--json'], {}, project.resolve('packages/other'));
+
+    expect(JSON.parse(second.stdout).error.code).toBe('LOCKED');
+    child.kill('SIGINT');
+    await exited;
+    expect(files()).toEqual(ORIGINAL);
   });
 });

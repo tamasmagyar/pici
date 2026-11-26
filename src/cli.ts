@@ -4,12 +4,13 @@ import { resolveFromCustomFile, resolveFromNames, addPackages } from './package-
 import { installPackages } from './package-manager';
 import { restoreBackups, withWorkspace } from './restore';
 import { DEFAULT_CUSTOM_FILE, DEFAULT_FIELDS, MAIN_PACKAGE_FILE } from './constants';
-import { loadLockfile, type Lockfile } from './lockfile';
+import { displayPath, loadLockfile, type Lockfile } from './lockfile';
 import { readJsonFile } from './file-utils';
 import { logInfo, logSuccess, logError, logWarn, setStderrOnly } from './logger';
 import { PiciError, usageError, errorMessage, EXIT_FAILURE } from './errors';
 import { formatPackageSpec } from './package-spec';
 import { checkNpmArgs } from './npm-args';
+import type { Workspace } from './workspace';
 import type { PackageSpec } from './types';
 
 export const HELP_TEXT = `pici - Minimal custom package installer
@@ -141,15 +142,19 @@ export function getVersion(): string {
 
 type Result = Record<string, unknown>;
 
-function readLockfile(): Lockfile | null {
-  const mainPath = path.resolve(MAIN_PACKAGE_FILE);
+/** In a workspace member, the lock file and the package manager are the root's. */
+function readLockfile(workspace: Workspace): Lockfile | null {
+  const rootPath = path.join(workspace.root, MAIN_PACKAGE_FILE);
   // Without a package.json there is nothing a lock file could refer to.
-  return fs.existsSync(mainPath) ? loadLockfile(readJsonFile(mainPath).packageManager) : null;
+  return fs.existsSync(rootPath)
+    ? loadLockfile(readJsonFile(rootPath).packageManager, workspace)
+    : null;
 }
 
 function resolveInstall(
   { operands, fields }: ParsedArgs,
-  lockfile: Lockfile | null
+  lockfile: Lockfile | null,
+  workspace: Workspace
 ): {
   packages: PackageSpec[];
   skipped: string[];
@@ -160,19 +165,23 @@ function resolveInstall(
   if (files.length > 1 || (files.length > 0 && names.length > 0)) {
     throw usageError('Pass either one custom file or package names, not both.');
   }
+  // npm applies the overrides of the workspace root only.
+  const overridesFile = path.join(workspace.root, MAIN_PACKAGE_FILE);
   if (names.length > 0) {
-    return { packages: resolveFromNames(names, fields, lockfile), skipped: [] };
+    return { packages: resolveFromNames(names, fields, lockfile, overridesFile), skipped: [] };
   }
-  return resolveFromCustomFile(files[0] || DEFAULT_CUSTOM_FILE, fields, lockfile);
+  return resolveFromCustomFile(files[0] || DEFAULT_CUSTOM_FILE, fields, lockfile, overridesFile);
 }
 
 function runInstall(args: ParsedArgs): Promise<Result> {
-  return withWorkspace(() => resolveAndInstall(args), { readOnly: args.dryRun });
+  return withWorkspace(workspace => resolveAndInstall(args, workspace), {
+    readOnly: args.dryRun,
+  });
 }
 
-async function resolveAndInstall(args: ParsedArgs): Promise<Result> {
-  const lockfile = args.useLockfile ? readLockfile() : null;
-  const { packages, skipped } = resolveInstall(args, lockfile);
+async function resolveAndInstall(args: ParsedArgs, workspace: Workspace): Promise<Result> {
+  const lockfile = args.useLockfile ? readLockfile(workspace) : null;
+  const { packages, skipped } = resolveInstall(args, lockfile, workspace);
 
   for (const name of skipped) {
     logWarn(
@@ -191,6 +200,7 @@ async function resolveAndInstall(args: ParsedArgs): Promise<Result> {
     await installPackages(packages, {
       npmOutputToStderr: args.json,
       lockfile,
+      workspace,
       npmArgs: args.npmArgs,
     });
     logSuccess(`Installed ${packages.length} package(s).`);
@@ -199,7 +209,7 @@ async function resolveAndInstall(args: ParsedArgs): Promise<Result> {
   return {
     packages,
     skipped,
-    lockfile: lockfile ? lockfile.file : null,
+    lockfile: lockfile ? displayPath(lockfile.path) : null,
     npmArgs: args.npmArgs,
   };
 }
