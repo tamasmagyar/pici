@@ -13,7 +13,13 @@ import {
   TEMP_SUFFIX,
 } from './constants';
 import { isPlainObject, readJsonFile, stashFile, unstashFile, type FileBackup } from './file-utils';
-import { alignOverrides, keyName, readOverrides, type Overrides } from './overrides';
+import {
+  alignOverrides,
+  keyName,
+  overriddenNames,
+  readOverrides,
+  type Overrides,
+} from './overrides';
 import { readInstalledPackages, type InstalledPackages } from './installed';
 import { displayPath, type Lockfile } from './lockfile';
 import { PiciError, errorMessage } from './errors';
@@ -170,7 +176,13 @@ function createTemporaryPackages(
   const aligned = Object.fromEntries(
     Object.entries(requested).filter(([name]) => !rootDependencies.has(name))
   );
-  const overrides = alignOverrides(readOverrides(root, lockfile?.manager), aligned);
+  const own = alignOverrides(readOverrides(root, lockfile?.manager), aligned);
+  // Pins from the lock leave alone what the user overrides, what is installed already and,
+  // for the same reason as above, the root's own dependencies.
+  const skip = overriddenNames(own);
+  Object.keys(installed).forEach(name => skip.add(name));
+  rootDependencies.forEach(name => skip.add(name));
+  const overrides = { ...own, ...lockfile?.overrides?.(requested, skip) };
   // A package that is overridden must not also be a dependency with another version.
   const overridden = new Set(Object.keys(overrides).map(keyName));
   const kept = Object.fromEntries(
@@ -267,7 +279,7 @@ export async function installPackages(
   if (rootStub) {
     temporary.set(path.join(workspace.root, MAIN_PACKAGE_FILE), toJson(rootStub));
   }
-  if (lockfile) {
+  if (lockfile?.render) {
     temporary.set(path.join(workspace.root, lockfile.file), lockfile.render(stub, kept));
   }
 
@@ -293,6 +305,11 @@ export async function installPackages(
       created.push(file);
     }
 
+    if (fs.existsSync(path.join(workspace.root, 'node_modules', '.pnpm'))) {
+      logWarn(
+        'node_modules was created by pnpm, which npm often cannot install into. If npm fails, delete node_modules and run pici again.'
+      );
+    }
     logInfo(`Installing packages (${packages.map(formatPackageSpec).join(', ')}) using npm...`);
     if (options.npmArgs && options.npmArgs.length > 0) {
       logInfo(`Passing to npm: ${options.npmArgs.join(' ')}`);

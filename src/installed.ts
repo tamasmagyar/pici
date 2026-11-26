@@ -71,8 +71,10 @@ function describeLink(dir: string, key: string, root: string): InstalledPackage 
     return undefined; // broken link
   }
   const relative = relativeTo('.', target);
-  if (!relative) {
-    return undefined; // the project itself
+  if (!relative || relative.split('/').includes(NODE_MODULES)) {
+    // The project itself, or a package that another manager keeps inside node_modules, as
+    // pnpm does in node_modules/.pnpm: npm cannot link to it, and would install it anyway.
+    return undefined;
   }
   return {
     spec: `file:${relative}`,

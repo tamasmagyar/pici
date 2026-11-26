@@ -5,6 +5,8 @@ import { isPlainObject } from './file-utils';
 import { logWarn } from './logger';
 import { errorMessage } from './errors';
 import type { InstalledPackages } from './installed';
+import type { Overrides } from './overrides';
+import { parsePnpmLock } from './pnpm-lock';
 import { isRegistryRange, normalizeRange } from './version-spec';
 import type { Workspace } from './workspace';
 
@@ -18,15 +20,20 @@ export interface Lockfile {
   file: string;
   /** Absolute path; in a workspace member, the lock file of the workspace root. */
   path: string;
-  manager: 'npm' | 'yarn';
+  manager: 'npm' | 'yarn' | 'pnpm';
   /** The exact version locked for a dependency declared as `name@range`, if there is one. */
   pin(name: string, range: string): string | undefined;
   /**
-   * Contents of the temporary lock that tells npm which transitive versions to use, and
-   * that the packages already installed are to stay as they are. In a workspace member,
-   * `stub` is the member's temporary package.json.
+   * Contents of the temporary lock, written under the same name, that tells npm which
+   * transitive versions to use and that the packages already installed are to stay as they are.
+   * In a workspace member, `stub` is the member's temporary package.json.
    */
-  render(stub: Record<string, unknown>, installed?: InstalledPackages): string;
+  render?(stub: Record<string, unknown>, installed?: InstalledPackages): string;
+  /**
+   * Overrides that pin the dependencies of the packages being installed, for a lock that npm
+   * cannot read. Names in `skip` are left to the user's overrides or to what is installed.
+   */
+  overrides?(requested: Readonly<Record<string, string>>, skip: ReadonlySet<string>): Overrides;
 }
 
 const DEPENDENCY_FIELDS = [
@@ -35,7 +42,8 @@ const DEPENDENCY_FIELDS = [
   'peerDependencies',
   'optionalDependencies',
 ];
-const UNSUPPORTED_LOCK_FILES = ['pnpm-lock.yaml', 'bun.lock', 'bun.lockb'];
+const UNSUPPORTED_LOCK_FILES = ['bun.lock', 'bun.lockb'];
+const PNPM_LOCK = 'pnpm-lock.yaml';
 
 /**
  * Reads an npm lock file. For a workspace member, `member` is its path in the root (the key
@@ -201,8 +209,21 @@ function parseYarnLock(file: string, filePath: string, content: string): Lockfil
 
 function candidates(packageManager: unknown): string[] {
   const npm = ['npm-shrinkwrap.json', 'package-lock.json'];
-  const usesYarn = typeof packageManager === 'string' && packageManager.startsWith('yarn@');
-  return usesYarn ? ['yarn.lock', ...npm] : [...npm, 'yarn.lock'];
+  const uses = (manager: string) =>
+    typeof packageManager === 'string' && packageManager.startsWith(`${manager}@`);
+  if (uses('yarn')) {
+    return ['yarn.lock', ...npm, PNPM_LOCK];
+  }
+  return uses('pnpm') ? [PNPM_LOCK, ...npm, 'yarn.lock'] : [...npm, 'yarn.lock', PNPM_LOCK];
+}
+
+function parseLockfile(file: string, filePath: string, content: string, member: string): Lockfile {
+  if (file === 'yarn.lock') {
+    return parseYarnLock(file, filePath, content);
+  }
+  return file === PNPM_LOCK
+    ? parsePnpmLock(file, filePath, content, member)
+    : parseNpmLock(file, filePath, content, member);
 }
 
 /**
@@ -221,9 +242,7 @@ export function loadLockfile(
     }
     try {
       const content = fs.readFileSync(filePath, 'utf-8');
-      return file === 'yarn.lock'
-        ? parseYarnLock(file, filePath, content)
-        : parseNpmLock(file, filePath, content, member);
+      return parseLockfile(file, filePath, content, member);
     } catch (err) {
       logWarn(`Ignoring ${displayPath(filePath)}: ${errorMessage(err)}`);
     }

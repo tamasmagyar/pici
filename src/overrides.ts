@@ -2,11 +2,11 @@ import { isPlainObject } from './file-utils';
 import { logWarn } from './logger';
 import { DEFAULT_FIELDS } from './constants';
 import { isUnsupportedRange, normalizeRange } from './version-spec';
+import type { Lockfile } from './lockfile';
 import type { PackageJson } from './types';
 
 export type Overrides = { [key: string]: string | Overrides };
 
-/** The package name in an override key such as `@scope/name@^1.0.0`. */
 /** The package an override key such as `name@range` applies to. */
 export function keyName(key: string): string {
   const at = key.indexOf('@', 1);
@@ -78,7 +78,29 @@ function fromYarn(resolutions: Record<string, unknown>): Overrides {
   return result;
 }
 
-export function readOverrides(main: PackageJson, manager?: 'npm' | 'yarn'): Overrides {
+/** `pnpm.overrides`, whose `parent>child` keys nest, on top of `resolutions`, as pnpm reads them. */
+function fromPnpm(main: PackageJson): Overrides {
+  const settings = isPlainObject(main.pnpm) ? main.pnpm : {};
+  const nested: Overrides = {};
+
+  for (const [key, value] of Object.entries(
+    isPlainObject(settings.overrides) ? settings.overrides : {}
+  )) {
+    if (typeof value !== 'string' || value === '-') {
+      logWarn(`Skipping override '${key}': npm cannot use '${String(value)}'.`);
+    } else {
+      insert(nested, key.split(/(?<![@\s<>=])>(?![=\s])/), value);
+    }
+  }
+
+  const resolutions = isPlainObject(main.resolutions) ? fromYarn(main.resolutions) : {};
+  return { ...resolutions, ...fromNpm(nested, main) };
+}
+
+export function readOverrides(main: PackageJson, manager?: Lockfile['manager']): Overrides {
+  if (manager === 'pnpm') {
+    return fromPnpm(main);
+  }
   const npm = isPlainObject(main.overrides) ? main.overrides : undefined;
   const yarn = isPlainObject(main.resolutions) ? main.resolutions : undefined;
   const useYarn = yarn && (manager === 'yarn' || (manager === undefined && !npm));
@@ -87,6 +109,15 @@ export function readOverrides(main: PackageJson, manager?: 'npm' | 'yarn'): Over
     return fromYarn(yarn);
   }
   return npm && manager !== 'yarn' ? fromNpm(npm, main) : {};
+}
+
+/** Every package that an override applies to or below, at any depth. */
+export function overriddenNames(overrides: Overrides, names = new Set<string>()): Set<string> {
+  for (const [key, value] of Object.entries(overrides)) {
+    if (key !== '.') names.add(keyName(key));
+    if (isPlainObject(value)) overriddenNames(value, names);
+  }
+  return names;
 }
 
 /**

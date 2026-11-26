@@ -66,6 +66,8 @@ const YARN_MODERN = `__metadata:
   resolution: "private@npm:1.0.0::__archiveUrl=https%3A%2F%2Fexample.test%2Fp.tgz"
 `;
 
+const PNPM = `lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n`;
+
 describe('loadLockfile', () => {
   it('finds nothing in an empty directory', () => {
     expect(loadLockfile()).toBeNull();
@@ -107,7 +109,26 @@ describe('loadLockfile', () => {
     expect(loadLockfile()?.file).toBe('yarn.lock');
   });
 
-  it.each(['pnpm-lock.yaml', 'bun.lock', 'bun.lockb'])('says that %s is not supported', file => {
+  it('reads pnpm-lock.yaml after the others, or first if packageManager says so', () => {
+    context.project.write('pnpm-lock.yaml', PNPM);
+    expect(loadLockfile()?.file).toBe('pnpm-lock.yaml');
+    context.project.write('yarn.lock', YARN_1);
+    expect(loadLockfile()?.file).toBe('yarn.lock');
+    expect(loadLockfile('pnpm@9.15.9')?.file).toBe('pnpm-lock.yaml');
+    context.project.write('package-lock.json', NPM);
+    expect(loadLockfile()?.file).toBe('package-lock.json');
+    expect(loadLockfile('yarn@4.19.0')?.file).toBe('yarn.lock');
+    expect(loadLockfile('pnpm@10.20.0')?.file).toBe('pnpm-lock.yaml');
+  });
+
+  it('falls back from an unusable pnpm-lock.yaml to the next lock file', () => {
+    context.project.write('pnpm-lock.yaml', '{oops');
+    context.project.write('package-lock.json', NPM);
+    expect(loadLockfile('pnpm@9.15.9')?.file).toBe('package-lock.json');
+    expect(context.stderr.join()).toContain('Ignoring pnpm-lock.yaml');
+  });
+
+  it.each(['bun.lock', 'bun.lockb'])('says that %s is not supported', file => {
     context.project.write(file, '');
     expect(loadLockfile()).toBeNull();
     expect(context.stderr.join()).toContain(`${file} is not supported`);
@@ -134,7 +155,7 @@ describe('npm lock files', () => {
   });
 
   it('renders a marked copy whose root is the stub', () => {
-    const rendered = JSON.parse(load().render(STUB));
+    const rendered = JSON.parse(load().render!(STUB));
     expect(rendered).toMatchObject({ piciTemp: true, name: 'app', lockfileVersion: 3 });
     expect(rendered.packages['']).toEqual({ name: 'app', version: '1.0.0', dependencies: {} });
     expect(rendered.packages['node_modules/a']).toEqual({ version: '1.2.3' });
@@ -150,7 +171,7 @@ describe('npm lock files', () => {
       },
     });
     const rendered = JSON.parse(
-      lock.render(STUB, {
+      lock.render!(STUB, {
         a: {
           spec: '1.5.0',
           lockEntries: {
@@ -175,7 +196,7 @@ describe('npm lock files', () => {
   it('accepts version 1 locks and a byte order mark', () => {
     const lock = load('\uFEFF{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0"}}}');
     expect(lock.pin('a', '^1.0.0')).toBeUndefined();
-    expect(JSON.parse(lock.render(STUB))).toMatchObject({
+    expect(JSON.parse(lock.render!(STUB))).toMatchObject({
       piciTemp: true,
       dependencies: { a: { version: '1.0.0' } },
     });
@@ -225,7 +246,7 @@ describe('npm lock files of a workspace, for a member', () => {
     const installed = {
       c: { spec: '1.0.0', lockEntries: { 'packages/app/node_modules/c': { version: '1.0.0' } } },
     };
-    const rendered = JSON.parse(load().render(stub, installed));
+    const rendered = JSON.parse(load().render!(stub, installed));
 
     expect(rendered).toMatchObject({ name: 'root', version: '1.0.0', piciTemp: true });
     expect(rendered.packages['']).toEqual(WORKSPACE.packages['']);
@@ -243,7 +264,7 @@ describe('npm lock files of a workspace, for a member', () => {
     context.project.write('package-lock.json', { lockfileVersion: 3, packages: {} });
     const lock = loadLockfile(undefined, MEMBER)!;
     expect(lock.pin('a', '^1.0.0')).toBeUndefined();
-    expect(JSON.parse(lock.render(STUB)).packages['packages/app']).toEqual({
+    expect(JSON.parse(lock.render!(STUB)).packages['packages/app']).toEqual({
       name: 'app',
       version: '1.0.0',
       dependencies: {},
@@ -252,7 +273,7 @@ describe('npm lock files of a workspace, for a member', () => {
 
   it('is looked for in the root and named relative to the current directory', () => {
     context.project.write('root/yarn.lock', '# yarn lockfile v1\n');
-    context.project.write('root/pnpm-lock.yaml', '');
+    context.project.write('root/bun.lock', '');
     const lock = loadLockfile(undefined, { root: 'root', member: 'app' })!;
     expect(lock.path).toBe(context.project.resolve('root/yarn.lock'));
     expect(displayPath(lock.path)).toBe('root/yarn.lock');
@@ -260,7 +281,7 @@ describe('npm lock files of a workspace, for a member', () => {
     context.project.write('root/yarn.lock', '');
     expect(loadLockfile(undefined, { root: 'root' })).toBeNull();
     expect(context.stderr.join()).toContain('Ignoring root/yarn.lock');
-    expect(context.stderr.join()).toContain('pnpm-lock.yaml is not supported');
+    expect(context.stderr.join()).toContain('bun.lock is not supported');
   });
 });
 
@@ -289,11 +310,11 @@ describe('Yarn lock files', () => {
   });
 
   it('passes Yarn 1 locks to npm as they are, with a marker', () => {
-    expect(load(YARN_1).render(STUB)).toBe(`# pici-temp\n${YARN_1}`);
+    expect(load(YARN_1).render!(STUB)).toBe(`# pici-temp\n${YARN_1}`);
   });
 
   it('converts Yarn 2+ locks, leaving out what npm cannot use', () => {
-    expect(load(YARN_MODERN).render(STUB)).toBe(`# pici-temp
+    expect(load(YARN_MODERN).render!(STUB)).toBe(`# pici-temp
 # yarn lockfile v1
 
 

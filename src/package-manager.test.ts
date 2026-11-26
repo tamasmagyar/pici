@@ -102,6 +102,41 @@ describe('installPackages while npm runs', () => {
     expectUntouched();
   });
 
+  it("adds a lock's pins after the user's overrides, and writes no lock for it", async () => {
+    const PNPM_LOCK = "lockfileVersion: '9.0'\n";
+    context.project.write('pnpm-lock.yaml', PNPM_LOCK);
+    context.project.write('package.json', {
+      dependencies: { foo: '^1.0.0' },
+      pnpm: { overrides: { 'x>deep': '1.0.0' } },
+    });
+    context.project.write('node_modules/other/package.json', { name: 'other', version: '1.0.0' });
+    const overrides = vi.fn(() => ({ 'ms@2.1.3': '2.1.3' }));
+    const lockfile = {
+      file: 'pnpm-lock.yaml',
+      path: 'pnpm-lock.yaml',
+      manager: 'pnpm' as const,
+      pin: () => undefined,
+      overrides,
+    };
+
+    await withWorkspace(() => installPackages(PACKAGES, { npmOutputToStderr: true, lockfile }));
+
+    expect(overrides).toHaveBeenCalledWith({ foo: '^1.0.0' }, new Set(['x', 'deep', 'other']));
+    const [call] = context.project.npmCalls();
+    expect(Object.entries(JSON.parse(call.files['package.json']).overrides)).toEqual([
+      ['x', { deep: '1.0.0' }],
+      ['ms@2.1.3', '2.1.3'],
+    ]);
+    expect(call.files['pnpm-lock.yaml']).toBe(PNPM_LOCK);
+    expect(context.project.read('pnpm-lock.yaml')).toBe(PNPM_LOCK);
+  });
+
+  it('warns about a node_modules that pnpm created', async () => {
+    context.project.write('node_modules/.pnpm/lock.yaml', '');
+    await run();
+    expect(context.stderr.join()).toContain('node_modules was created by pnpm');
+  });
+
   it('does not name the stub after an installed package', async () => {
     context.project.write('node_modules/precious/package.json', {
       name: 'precious',

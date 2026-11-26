@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readOverrides, alignOverrides } from './overrides';
+import { readOverrides, alignOverrides, overriddenNames } from './overrides';
 import { useProject } from '../test/helpers/in-process';
 
 const context = useProject();
@@ -54,6 +54,41 @@ describe('readOverrides', () => {
     const resolutions = { a: 'patch:a@npm%3A1#x', b: 1, '': '1', c: 'npm:3' };
     expect(readOverrides({ resolutions } as never)).toEqual({ c: '3' });
     expect(context.stderr).toHaveLength(3);
+  });
+});
+
+describe('pnpm overrides', () => {
+  it('reads pnpm.overrides on top of resolutions, not npm overrides', () => {
+    const main = {
+      overrides: { npm: '1' },
+      resolutions: { a: '1', 'b/c': '1' },
+      pnpm: { overrides: { a: '2', 'd>e': '3', '@s/f@^1>@s/g': '$h', 'i@>=1>j': '4' } },
+      devDependencies: { h: '^5' },
+    };
+    expect(readOverrides(main, 'pnpm')).toEqual({
+      a: '2',
+      b: { c: '1' },
+      d: { e: '3' },
+      '@s/f@^1': { '@s/g': '^5' },
+      'i@>=1': { j: '4' },
+    });
+  });
+
+  it('skips what npm cannot use', () => {
+    const main = { pnpm: { overrides: { a: '-', b: 'link:../b', c: 1, d: '1' } } };
+    expect(readOverrides(main as never, 'pnpm')).toEqual({ d: '1' });
+    expect(context.stderr).toHaveLength(3);
+  });
+
+  it.each([[{}], [{ pnpm: 'x' }], [{ pnpm: { overrides: [] } }]])('handles %j', main => {
+    expect(readOverrides(main as never, 'pnpm')).toEqual({});
+  });
+});
+
+describe('overriddenNames', () => {
+  it('lists every package overridden at any depth', () => {
+    const names = overriddenNames({ a: '1', 'b@^1': { '.': '2', '@s/c@2': { d: '3' } } });
+    expect([...names]).toEqual(['a', 'b', '@s/c', 'd']);
   });
 });
 

@@ -24,7 +24,7 @@ Run non-interactively: `npx --yes pici@<version> <command> --json`. Pin a versio
 
 Recommended flow: run with `--dry-run --json`, check `packages`, `skipped` and `npmArgs`, then run without `--dry-run`. Put pici's options before `--`: after it, even `--json` and `--dry-run` belong to npm.
 
-Versions come from `npm-shrinkwrap.json`, `package-lock.json` or `yarn.lock` (Yarn 1 and later), including transitive dependencies; `lockfile` in the result names the one used, or is null. Overrides and resolutions are applied. pnpm and Bun lock files are not read.
+Versions come from `npm-shrinkwrap.json`, `package-lock.json`, `yarn.lock` (Yarn 1 and later) or `pnpm-lock.yaml` (pnpm 7 and later), including transitive dependencies; `lockfile` in the result names the one used, or is null. `pnpm-lock.yaml` comes first if `packageManager` names pnpm, and last otherwise; its versions reach npm as overrides keyed by version, which apply only where a range allows them. Overrides, resolutions and `pnpm.overrides` are applied. Bun lock files are not read.
 
 Packages already in `node_modules` are kept as they are.
 

@@ -110,6 +110,16 @@ describe('readInstalledPackages', () => {
     });
   });
 
+  it('skips links into node_modules, as pnpm makes them', () => {
+    install('.pnpm/a@1.0.0/node_modules/a', { name: 'a', version: '1.0.0' });
+    install('../packages/member/node_modules/b', { name: 'b', version: '1.0.0' });
+    fs.mkdirSync('node_modules/@s', { recursive: true });
+    fs.symlinkSync('.pnpm/a@1.0.0/node_modules/a', 'node_modules/a', 'junction');
+    fs.symlinkSync('../../packages/member/node_modules/b', 'node_modules/@s/b', 'junction');
+
+    expect(readInstalledPackages()).toEqual({});
+  });
+
   it('reads a package.json with a byte order mark', () => {
     install('a', `\uFEFF${JSON.stringify({ name: 'a', version: '1.0.0' })}`);
     expect(readInstalledPackages().a.spec).toBe('1.0.0');

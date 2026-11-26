@@ -24,6 +24,7 @@ beforeAll(async () => {
       version: '1.0.0',
       scripts: { postinstall: `node -e "require('fs').writeFileSync('${SCRIPT_MARKER}', '')"` },
     },
+    ...at('mid', ['1.0.0'], { deep: '^1.1.0' }),
   ]);
 });
 afterAll(() => registry.close());
@@ -142,6 +143,91 @@ __metadata:
   linkType: hard
 `;
 
+const PNPM_9 = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@scope/lib':
+        specifier: ^1.0.0
+        version: 1.0.0
+      lib:
+        specifier: ^1.0.0
+        version: 1.0.0
+      other:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+packages:
+
+  '@scope/lib@1.0.0':
+    resolution: {integrity: sha512-x}
+
+  deep@1.0.0:
+    resolution: {integrity: sha512-x}
+
+  lib@1.0.0:
+    resolution: {integrity: sha512-x}
+
+  other@1.0.0:
+    resolution: {integrity: sha512-x}
+
+snapshots:
+
+  '@scope/lib@1.0.0':
+    dependencies:
+      deep: 1.0.0
+
+  deep@1.0.0: {}
+
+  lib@1.0.0:
+    dependencies:
+      deep: 1.0.0
+
+  other@1.0.0: {}
+`;
+
+const PNPM_6 = `lockfileVersion: '6.0'
+
+dependencies:
+  '@scope/lib':
+    specifier: ^1.0.0
+    version: 1.0.0
+  lib:
+    specifier: ^1.0.0
+    version: 1.0.0
+  other:
+    specifier: ^1.0.0
+    version: 1.0.0
+
+packages:
+
+  /@scope/lib@1.0.0:
+    resolution: {integrity: sha512-x}
+    dependencies:
+      deep: 1.0.0
+    dev: false
+
+  /deep@1.0.0:
+    resolution: {integrity: sha512-x}
+    dev: false
+
+  /lib@1.0.0:
+    resolution: {integrity: sha512-x}
+    dependencies:
+      deep: 1.0.0
+    dev: false
+
+  /other@1.0.0:
+    resolution: {integrity: sha512-x}
+    dev: false
+`;
+
 /** Has real npm lock the old versions, then moves the project back to its own ranges. */
 async function createNpmLock() {
   project.write('package.json', {
@@ -162,6 +248,8 @@ const LOCKS: Array<[string, () => Promise<void> | void, string]> = [
   ['npm', createNpmLock, 'package-lock.json'],
   ['Yarn 1', () => project.write('yarn.lock', YARN_1), 'yarn.lock'],
   ['Yarn 2+', () => project.write('yarn.lock', YARN_MODERN), 'yarn.lock'],
+  ['pnpm 9 and 10', () => project.write('pnpm-lock.yaml', PNPM_9), 'pnpm-lock.yaml'],
+  ['pnpm 8', () => project.write('pnpm-lock.yaml', PNPM_6), 'pnpm-lock.yaml'],
 ];
 
 describe('lock files', { timeout: 60000 }, () => {
@@ -208,6 +296,63 @@ describe('lock files', { timeout: 60000 }, () => {
   it('does not create a lock file', async () => {
     await install('lib');
     expect(Object.keys(project.snapshot())).toEqual(['package.json']);
+  });
+});
+
+describe('pnpm lock files', { timeout: 60000 }, () => {
+  beforeEach(() => project.write('pnpm-lock.yaml', PNPM_9));
+
+  it('is preferred if packageManager says so', async () => {
+    project.write('package.json', { ...MAIN, packageManager: 'pnpm@9.15.9' });
+    project.write('yarn.lock', YARN_1.replace(/1\.0\.0/g, '1.1.0'));
+    expect(await install('lib')).toMatchObject({ lockfile: 'pnpm-lock.yaml' });
+    expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.0.0']);
+  });
+
+  it('gives a range the newest locked version it allows', async () => {
+    project.write(
+      'pnpm-lock.yaml',
+      PNPM_9.replace(
+        'snapshots:\n',
+        'snapshots:\n\n  mid@1.0.0:\n    dependencies:\n      deep: 1.1.0\n\n  deep@1.1.0: {}\n'
+      )
+    );
+    await install('lib', 'mid@1.0.0');
+    expect([installed('lib'), installed('mid'), installed('deep')]).toEqual([
+      '1.0.0',
+      '1.0.0',
+      '1.1.0',
+    ]);
+  });
+
+  it.each([
+    ['pnpm.overrides', { pnpm: { overrides: { deep: '1.2.0' } } }],
+    ['nested pnpm.overrides', { pnpm: { overrides: { 'lib>deep': '1.2.0' } } }],
+    ['resolutions', { resolutions: { deep: '1.2.0' } }],
+  ])('lets %s win', async (_name, extra) => {
+    project.write('package.json', { ...MAIN, ...extra });
+    await install('lib');
+    expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.2.0']);
+  });
+
+  it('keeps a dependency that is installed already at another version', async () => {
+    project.write('node_modules/deep/package.json', { name: 'deep', version: '1.2.0' });
+    await install('lib');
+    expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.2.0']);
+    expect(project.exists('node_modules/lib/node_modules/deep')).toBe(false);
+  });
+
+  it('installs over node_modules that pnpm created', async () => {
+    const { symlinkSync } = await import('node:fs');
+    const store = 'node_modules/.pnpm/other@1.0.0/node_modules/other';
+    project.write(`${store}/package.json`, { name: 'other', version: '1.0.0' });
+    symlinkSync(
+      '.pnpm/other@1.0.0/node_modules/other',
+      project.resolve('node_modules/other'),
+      'junction'
+    );
+    await install('lib');
+    expect([installed('lib'), installed('deep')]).toEqual(['1.0.0', '1.0.0']);
   });
 });
 

@@ -7,7 +7,7 @@ Minimal CLI to install a subset of dependencies from your main `package.json`.
 
 Install only the dependencies you need from your main `package.json`, saving time and disk space. Perfect for monorepos, microservices, CI/CD, or when you only need a few tools.
 
-**How it works:** Temporarily replaces `package.json` with a minimal one containing only the packages you want, runs `npm install`, then puts your original files back. `package.json`, `package-lock.json`, `npm-shrinkwrap.json` and `yarn.lock` are restored byte for byte whether the install succeeds, fails, or is interrupted (Ctrl+C, SIGTERM). In a [workspace member](#workspaces-monorepos), so are those of the workspace root.
+**How it works:** Temporarily replaces `package.json` with a minimal one containing only the packages you want, runs `npm install`, then puts your original files back. `pnpm-lock.yaml` is only read. `package.json`, `package-lock.json`, `npm-shrinkwrap.json` and `yarn.lock` are restored byte for byte whether the install succeeds, fails, or is interrupted (Ctrl+C, SIGTERM). In a [workspace member](#workspaces-monorepos), so are those of the workspace root.
 
 > **Note:** If pici itself is killed outright (SIGKILL, power loss), your originals are kept as `*.pici.backup`. Run `pici restore` to put them back. pici refuses to install until you do.
 
@@ -111,12 +111,14 @@ Versions come from your lock file when there is one, so installs are reproducibl
 | npm | `npm-shrinkwrap.json`, `package-lock.json` | `overrides` |
 | Yarn 1 | `yarn.lock` | `resolutions` |
 | Yarn 2 and later | `yarn.lock` | `resolutions` |
-| pnpm, Bun | not read; ranges in `package.json` are used | `overrides` in `package.json` only |
+| pnpm 7 and later | `pnpm-lock.yaml` | `pnpm.overrides`, `resolutions` |
+| Bun | not read; ranges in `package.json` are used | `overrides` in `package.json` only |
 
 - A version you give yourself (`react@18.2.0`, or in a custom file) always wins.
 - Use `--no-lockfile` to ignore lock files.
-- pici always installs with npm into `node_modules`, also in Yarn projects, so Yarn patches are not applied. Registry settings in Yarn's configuration are passed on to npm; see below.
+- pici always installs with npm into `node_modules`, also in Yarn and pnpm projects, so Yarn and pnpm patches are not applied. Registry settings in Yarn's configuration are passed on to npm; see below.
 - With a `yarn.lock`, transitive versions are pinned when `node_modules` is empty; otherwise npm keeps what is already installed if it fits.
+- `pnpm-lock.yaml` is used if `packageManager` in `package.json` names pnpm, and otherwise only when there is no npm or Yarn lock. It records versions but not the ranges they were chosen for, so pici passes them to npm as `overrides` keyed by version (`"ms@2.1.3": "2.1.3"`), which npm applies only where a range allows that version. Where the lock has several versions of a package, npm gets the newest one that fits. Prerelease versions, aliases, and git, file and link dependencies are not pinned. Overrides in `pnpm-workspace.yaml` are not read. npm often cannot install into a `node_modules` that pnpm created, so start from a fresh checkout.
 - Packages already in `node_modules`, including links to workspace members, stay as they are, so pici can run several times in a row.
 - `workspace:`, `catalog:` and other versions npm does not understand are reported as errors.
 
