@@ -9,6 +9,7 @@ import { readJsonFile } from './file-utils';
 import { logInfo, logSuccess, logError, logWarn, setStderrOnly } from './logger';
 import { PiciError, usageError, errorMessage, EXIT_FAILURE } from './errors';
 import { formatPackageSpec } from './package-spec';
+import { checkNpmArgs } from './npm-args';
 import type { PackageSpec } from './types';
 
 export const HELP_TEXT = `pici - Minimal custom package installer
@@ -27,8 +28,10 @@ Options:
   --json           Print one JSON result to stdout; logs go to stderr
   -h, --help       Show this help
   -v, --version    Show the version
+  -- <npm options> Pass the rest to npm unchanged (install only), e.g. -- --ignore-scripts
 
-The default custom file is ${DEFAULT_CUSTOM_FILE}.
+The default custom file is ${DEFAULT_CUSTOM_FILE}. npm options that would break pici's
+guarantees, such as --global or --save, are refused.
 Exit codes: 0 success, 1 failure, 2 usage error. A failed or interrupted
 npm install exits with npm's code, or 128 + the signal number.`;
 
@@ -42,6 +45,16 @@ export interface ParsedArgs {
   json: boolean;
   dryRun: boolean;
   useLockfile: boolean;
+  /** Arguments after `--`, passed to npm unchanged. */
+  npmArgs: string[];
+}
+
+/** Splits off the arguments after the first `--`, which belong to npm. */
+function splitNpmArgs(args: readonly string[]): { own: string[]; npmArgs: string[] | null } {
+  const end = args.indexOf('--');
+  return end === -1
+    ? { own: [...args], npmArgs: null }
+    : { own: args.slice(0, end), npmArgs: args.slice(end + 1) };
 }
 
 function parseFields(value: string): string[] {
@@ -58,7 +71,8 @@ function parseFields(value: string): string[] {
   return fields;
 }
 
-export function parseArgs(args: readonly string[]): ParsedArgs {
+export function parseArgs(argv: readonly string[]): ParsedArgs {
+  const { own: args, npmArgs } = splitNpmArgs(argv);
   const positionals: string[] = [];
   let fields: readonly string[] = DEFAULT_FIELDS;
   let json = false;
@@ -89,20 +103,33 @@ export function parseArgs(args: readonly string[]): ParsedArgs {
     }
   }
 
+  const { command, operands } = parseCommand(positionals, override);
+  if (npmArgs) {
+    if (command !== 'install') {
+      throw usageError("Only 'install' passes options to npm after '--'.");
+    }
+    checkNpmArgs(npmArgs);
+  }
+  return { command, operands, fields, json, dryRun, useLockfile, npmArgs: npmArgs || [] };
+}
+
+function parseCommand(
+  positionals: readonly string[],
+  override: Command | undefined
+): { command: Command; operands: string[] } {
   const [first, ...rest] = positionals;
-  const options = { fields, json, dryRun, useLockfile };
 
   if (override) {
-    return { command: override, operands: [], ...options };
+    return { command: override, operands: [] };
   }
   if (first === undefined) {
-    return { command: 'help', operands: [], ...options };
+    return { command: 'help', operands: [] };
   }
   if (first === 'install' || first === 'add' || first === 'restore' || first === 'help') {
-    return { command: first, operands: rest, ...options };
+    return { command: first, operands: rest };
   }
   if (first.endsWith('.json')) {
-    return { command: 'install', operands: positionals, ...options };
+    return { command: 'install', operands: [...positionals] };
   }
   throw usageError(`Unknown command: '${first}'. Run 'pici help'.`);
 }
@@ -157,12 +184,24 @@ async function resolveAndInstall(args: ParsedArgs): Promise<Result> {
     logInfo('No packages to install.');
   } else if (args.dryRun) {
     logInfo(`Would install: ${packages.map(formatPackageSpec).join(', ')}`);
+    if (args.npmArgs.length > 0) {
+      logInfo(`Would pass to npm: ${args.npmArgs.join(' ')}`);
+    }
   } else {
-    await installPackages(packages, { npmOutputToStderr: args.json, lockfile });
+    await installPackages(packages, {
+      npmOutputToStderr: args.json,
+      lockfile,
+      npmArgs: args.npmArgs,
+    });
     logSuccess(`Installed ${packages.length} package(s).`);
   }
 
-  return { packages, skipped, lockfile: lockfile ? lockfile.file : null };
+  return {
+    packages,
+    skipped,
+    lockfile: lockfile ? lockfile.file : null,
+    npmArgs: args.npmArgs,
+  };
 }
 
 function runAdd({ operands, dryRun }: ParsedArgs): Result {
@@ -236,7 +275,8 @@ function printJson(value: Result): void {
 
 /** Runs the CLI and returns the exit code. Never calls process.exit, so cleanup always runs. */
 export async function run(argv: readonly string[]): Promise<number> {
-  const json = argv.includes('--json');
+  // Only pici's own arguments: a --json after `--` is npm's.
+  const json = splitNpmArgs(argv).own.includes('--json');
   let command: Command | null = null;
   setStderrOnly(json);
 

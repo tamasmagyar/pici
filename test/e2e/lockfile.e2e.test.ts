@@ -6,6 +6,7 @@ import { createProject, type Project } from '../helpers/project';
 import { startRegistry } from '../helpers/registry';
 
 const CLI = path.resolve(__dirname, '../../dist/index.js');
+const SCRIPT_MARKER = 'postinstall-ran';
 let registry: Awaited<ReturnType<typeof startRegistry>>;
 let project: Project;
 
@@ -17,6 +18,11 @@ beforeAll(async () => {
     ...at('deep', ['1.0.0', '1.1.0', '1.2.0']),
     ...at('other', ['1.0.0', '1.1.0']),
     ...at('@scope/lib', ['1.0.0', '1.1.0'], { deep: '^1.0.0' }),
+    {
+      name: 'scripted',
+      version: '1.0.0',
+      scripts: { postinstall: `node -e "require('fs').writeFileSync('${SCRIPT_MARKER}', '')"` },
+    },
   ]);
 });
 afterAll(() => registry.close());
@@ -62,7 +68,8 @@ function exec(command: string, args: string[], cwd = project.dir) {
 /** Runs pici, checks that the project's own files are untouched, and returns the result. */
 async function pici(...args: string[]) {
   const before = project.snapshot();
-  const result = await exec(process.execPath, [CLI, ...args, '--json']);
+  // --json first, since everything after `--` goes to npm.
+  const result = await exec(process.execPath, [CLI, '--json', ...args]);
   expect(project.snapshot()).toEqual(before);
   return { ...result, output: JSON.parse(result.stdout) };
 }
@@ -332,5 +339,37 @@ describe('without a package.json', { timeout: 60000 }, () => {
     await install('lib@1.0.0');
     expect(installed('lib')).toBe('1.0.0');
     expect(project.snapshot()).toEqual({});
+  });
+});
+
+describe('options for npm after --', { timeout: 60000 }, () => {
+  const scriptRan = () => project.exists(`node_modules/scripted/${SCRIPT_MARKER}`);
+
+  it('are not needed for lifecycle scripts to run', async () => {
+    expect(await install('scripted@1.0.0')).toMatchObject({ npmArgs: [] });
+    expect(installed('scripted')).toBe('1.0.0');
+    expect(scriptRan()).toBe(true);
+  });
+
+  it('reach npm, so --ignore-scripts skips the scripts', async () => {
+    const output = await install('scripted@1.0.0', '--', '--ignore-scripts');
+    expect(output).toMatchObject({ npmArgs: ['--ignore-scripts'] });
+    expect(installed('scripted')).toBe('1.0.0');
+    expect(scriptRan()).toBe(false);
+  });
+
+  it('leave the project as it was when npm fails with them', async () => {
+    const unreachable = ['--registry=http://127.0.0.1:9/', '--fetch-retries=0'];
+    const { status, output } = await pici('install', 'lib', '--', ...unreachable);
+    expect(status).not.toBe(0);
+    expect(output.error.code).toBe('NPM_FAILED');
+    expect(installed('lib')).toBeUndefined();
+  });
+
+  it('are refused, before anything runs, if they would break a guarantee', async () => {
+    const { status, output } = await pici('install', 'lib', '--', '--save');
+    expect(status).toBe(2);
+    expect(output.error.message).toContain("Cannot pass '--save' to npm");
+    expect(project.exists('node_modules')).toBe(false);
   });
 });

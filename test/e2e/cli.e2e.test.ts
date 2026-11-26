@@ -88,6 +88,18 @@ describe('exit codes and streams', () => {
     expect(result.stderr).toContain('fake-npm output');
   });
 
+  it('gives npm a --json after --, keeping stdout pure JSON from pici', () => {
+    const result = pici(['install', 'foo', '--json', '--', '--json', '--ignore-scripts']);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: true,
+      npmArgs: ['--json', '--ignore-scripts'],
+    });
+    expect(result.stderr).toContain('fake-npm output');
+    expect(project.npmCalls()[0].args.slice(-2)).toEqual(['--json', '--ignore-scripts']);
+    expect(project.snapshot()).toEqual(ORIGINAL_FILES);
+  });
+
   it('runs through a bin symlink, as installed by npm', () => {
     const link = project.resolve('pici-bin');
     fs.symlinkSync(CLI, link);

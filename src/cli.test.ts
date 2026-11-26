@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import * as fs from 'node:fs';
 import { parseArgs, run, main, getVersion, HELP_TEXT } from './cli';
-import { DEFAULT_FIELDS } from './constants';
+import { DEFAULT_FIELDS, NPM_INSTALL_ARGS } from './constants';
 import { useProject } from '../test/helpers/in-process';
 
 const context = useProject();
@@ -17,7 +17,8 @@ const installed = () =>
 
 /** Runs with --json and returns the single object printed to stdout. */
 async function runJson(...args: string[]) {
-  const code = await run([...args, '--json']);
+  // First, since anything after `--` belongs to npm.
+  const code = await run(['--json', ...args]);
   expect(context.stdout).toHaveLength(1);
   return { code, output: JSON.parse(context.stdout.pop()!) };
 }
@@ -31,6 +32,7 @@ describe('parseArgs', () => {
       json: false,
       dryRun: false,
       useLockfile: true,
+      npmArgs: [],
     });
   });
 
@@ -89,6 +91,69 @@ describe('parseArgs', () => {
   });
 });
 
+describe('parseArgs: options for npm', () => {
+  it.each([
+    [['install', 'a', '--', '--ignore-scripts', '--omit=optional'], ['a']],
+    [['install', '--', '--registry=https://example.com'], []],
+    [['install', 'c.json', '--dry-run', '--', '-f'], ['c.json']],
+    [['c.json', '--', '-f'], ['c.json']],
+  ])('passes on what follows -- in %j', (args, operands) => {
+    const end = args.indexOf('--');
+    expect(parseArgs(args)).toMatchObject({
+      command: 'install',
+      operands,
+      npmArgs: args.slice(end + 1),
+    });
+  });
+
+  it('accepts -- with nothing after it', () => {
+    expect(parseArgs(['install', 'a', '--'])).toMatchObject({ operands: ['a'], npmArgs: [] });
+  });
+
+  it('does not read the options after -- itself', () => {
+    expect(parseArgs(['install', 'a', '--', '--json', '--help', '-v', '--fields=x'])).toEqual({
+      command: 'install',
+      operands: ['a'],
+      fields: DEFAULT_FIELDS,
+      json: false,
+      dryRun: false,
+      useLockfile: true,
+      npmArgs: ['--json', '--help', '-v', '--fields=x'],
+    });
+  });
+
+  it.each([
+    [['install', '--', '--force', '--', '--global']],
+    [['install', '--', '--global']],
+    [['install', 'a', '--', '-g']],
+    [['install', 'a', '--', '--save']],
+    [['install', 'a', '--', '--no-package-lock']],
+    [['install', 'a', '--', '--dry-run']],
+    [['install', 'a', '--', 'b']],
+    [['install', 'a', '--', '--omit', 'dev']],
+  ])('refuses %j', args => {
+    expect(() => parseArgs(args)).toThrow(usage);
+  });
+
+  it.each([
+    [['add', 'a', '--', '--force']],
+    [['add', 'a', '--']],
+    [['restore', '--', '--force']],
+    [['help', '--']],
+    [['--', '--force']],
+    [['install', '--help', '--', '--force']],
+    [['install', '--version', '--']],
+  ])('only lets install pass options to npm: %j', args => {
+    expect(() => parseArgs(args)).toThrow(
+      expect.objectContaining({ message: "Only 'install' passes options to npm after '--'." })
+    );
+  });
+
+  it('reports an unknown command before anything else', () => {
+    expect(() => parseArgs(['instal', '--', '--global'])).toThrow(/Unknown command: 'instal'/);
+  });
+});
+
 describe('run: install', () => {
   it('installs named packages together', async () => {
     expect(await run(['install', 'foo', 'bar'])).toBe(0);
@@ -141,6 +206,58 @@ describe('run: install', () => {
       expect(installed()).toEqual([]);
     }
   );
+
+  it.each([
+    [['install', 'foo', '--', '--ignore-scripts', '--omit=optional'], 'foo'],
+    [['c.json', '--', '--ignore-scripts', '--omit=optional'], 'c.json'],
+  ])("appends the options after -- to npm's arguments with %j", async args => {
+    context.project.write('c.json', { dependencies: { foo: '' } });
+    expect(await run(args)).toBe(0);
+    const [call] = context.project.npmCalls();
+    expect(call.args).toEqual([...NPM_INSTALL_ARGS, '--ignore-scripts', '--omit=optional']);
+    expect(context.stdout).toContain('[INFO]   : Passing to npm: --ignore-scripts --omit=optional');
+  });
+
+  it('gives npm a --json that follows --, and keeps logging', async () => {
+    expect(await run(['install', 'foo', '--', '--json'])).toBe(0);
+    expect(context.project.npmCalls()[0].args).toEqual([...NPM_INSTALL_ARGS, '--json']);
+    expect(context.stdout).toContain('[SUCCESS]: Installed 1 package(s).');
+  });
+
+  it('runs nothing and changes nothing when it refuses an npm option', async () => {
+    const before = context.project.snapshot();
+    const { code, output } = await runJson('install', 'foo', '--', '--global');
+    expect(code).toBe(2);
+    expect(output).toEqual({
+      ok: false,
+      command: null,
+      exitCode: 2,
+      error: {
+        code: 'USAGE',
+        message: "Cannot pass '--global' to npm: pici installs into this project only.",
+      },
+    });
+    expect(context.project.snapshot()).toEqual(before);
+    expect(installed()).toEqual([]);
+  });
+
+  it('shows the options for npm on a dry run', async () => {
+    const before = context.project.snapshot();
+    const { code, output } = await runJson('install', 'foo', '--dry-run', '--', '--ignore-scripts');
+    expect(code).toBe(0);
+    expect(output).toEqual({
+      ok: true,
+      command: 'install',
+      dryRun: true,
+      packages: [{ name: 'foo', version: '1.2.3' }],
+      skipped: [],
+      lockfile: null,
+      npmArgs: ['--ignore-scripts'],
+    });
+    expect(context.stderr).toContain('[INFO]   : Would pass to npm: --ignore-scripts');
+    expect(context.project.snapshot()).toEqual(before);
+    expect(installed()).toEqual([]);
+  });
 
   it("returns npm's exit code", async () => {
     process.env.FAKE_NPM_EXIT = '42';
@@ -331,6 +448,7 @@ describe('run: --json', () => {
       packages: [{ name: 'foo', version: '1.2.3' }],
       skipped: ['nope'],
       lockfile: null,
+      npmArgs: [],
     });
   });
 

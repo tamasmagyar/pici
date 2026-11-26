@@ -10,6 +10,7 @@ export interface FakePackage {
   name: string;
   version: string;
   dependencies?: Record<string, string>;
+  scripts?: Record<string, string>;
 }
 
 function pack(manifest: FakePackage): Buffer {

@@ -17,6 +17,7 @@ import { readInstalledPackages, type InstalledPackages } from './installed';
 import type { Lockfile } from './lockfile';
 import { PiciError, errorMessage } from './errors';
 import { formatPackageSpec } from './package-spec';
+import { windowsCommandLine } from './npm-args';
 import type { PackageJson, PackageSpec } from './types';
 
 export const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -26,6 +27,8 @@ export interface InstallOptions {
   npmOutputToStderr?: boolean;
   /** Where the versions of transitive dependencies come from. */
   lockfile?: Lockfile | null;
+  /** Arguments for npm after pici's own, as given after `--`. */
+  npmArgs?: readonly string[];
 }
 
 interface SignalTrap {
@@ -72,13 +75,14 @@ function signalExitCode(signal: NodeJS.Signals): number {
 
 function runNpmInstall(trap: SignalTrap, options: InstallOptions): Promise<void> {
   const stdio: StdioOptions = options.npmOutputToStderr ? ['inherit', 2, 'inherit'] : 'inherit';
+  const args = [...NPM_INSTALL_ARGS, ...(options.npmArgs || [])];
 
   return new Promise((resolve, reject) => {
-    // On Windows npm is a .cmd file, which needs a shell. The arguments are constants.
+    // On Windows npm is a .cmd file, which Node only runs in a shell.
     const child =
       process.platform === 'win32'
-        ? spawn(['npm', ...NPM_INSTALL_ARGS].join(' '), { stdio, shell: true })
-        : spawn('npm', [...NPM_INSTALL_ARGS], { stdio });
+        ? spawn(windowsCommandLine(args), { stdio, shell: true })
+        : spawn('npm', args, { stdio });
     trap.attach(child);
 
     child.on('error', err => {
@@ -206,6 +210,9 @@ export async function installPackages(
     }
 
     logInfo(`Installing packages (${packages.map(formatPackageSpec).join(', ')}) using npm...`);
+    if (options.npmArgs && options.npmArgs.length > 0) {
+      logInfo(`Passing to npm: ${options.npmArgs.join(' ')}`);
+    }
     const keptCount = Object.keys(kept).length;
     if (keptCount > 0) {
       logInfo(`Keeping the ${keptCount} other package(s) already in node_modules.`);

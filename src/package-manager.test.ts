@@ -108,6 +108,16 @@ describe('installPackages while npm runs', () => {
     expect(stub).toMatchObject({ name: 'pici-temp', dependencies: { precious: '1.0.0' } });
   });
 
+  it("gives npm the options after -- after pici's own", async () => {
+    const npmArgs = ['--ignore-scripts', '--omit=optional', '--json'];
+    await withWorkspace(() => installPackages(PACKAGES, { npmOutputToStderr: true, npmArgs }));
+    expect(context.project.npmCalls()[0].args).toEqual([...NPM_INSTALL_ARGS, ...npmArgs]);
+    expect(context.stdout).toContain(
+      '[INFO]   : Passing to npm: --ignore-scripts --omit=optional --json'
+    );
+    expectUntouched();
+  });
+
   it('lets npm write to the terminal by default', async () => {
     await withWorkspace(() => installPackages(PACKAGES));
     expect(context.project.npmCalls()).toHaveLength(1);
@@ -124,6 +134,16 @@ describe('installPackages restores every file byte for byte', () => {
   it.each([1, 7, 254])('after npm exits with %i, propagating the code', async status => {
     process.env.FAKE_NPM_EXIT = String(status);
     await expect(run()).rejects.toMatchObject({ code: 'NPM_FAILED', exitCode: status });
+    expectUntouched();
+  });
+
+  it('after npm fails with options from after --', async () => {
+    process.env.FAKE_NPM_EXIT = '3';
+    const npmArgs = ['--ignore-scripts', '--registry=http://127.0.0.1:9/'];
+    await expect(
+      withWorkspace(() => installPackages(PACKAGES, { npmOutputToStderr: true, npmArgs }))
+    ).rejects.toMatchObject({ code: 'NPM_FAILED', exitCode: 3 });
+    expect(context.project.npmCalls()[0].args).toEqual([...NPM_INSTALL_ARGS, ...npmArgs]);
     expectUntouched();
   });
 

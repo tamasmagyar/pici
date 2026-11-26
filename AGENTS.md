@@ -20,18 +20,34 @@ Run non-interactively: `npx --yes pici@<version> <command> --json`. Pin a versio
 | `--no-lockfile` | Ignore lock files and use the ranges in `package.json` |
 | `--fields=a,b` | `package.json` fields to read versions from, in priority order |
 | `--help`, `--version` | Print help or version |
+| `-- <npm options>` | `install` only: pass everything after `--` to npm unchanged, after pici's own arguments |
 
-Recommended flow: run with `--dry-run --json`, check `packages` and `skipped`, then run without `--dry-run`.
+Recommended flow: run with `--dry-run --json`, check `packages`, `skipped` and `npmArgs`, then run without `--dry-run`. Put pici's options before `--`: after it, even `--json` and `--dry-run` belong to npm.
 
 Versions come from `npm-shrinkwrap.json`, `package-lock.json` or `yarn.lock` (Yarn 1 and later), including transitive dependencies; `lockfile` in the result names the one used, or is null. Overrides and resolutions are applied. pnpm and Bun lock files are not read.
 
 Packages already in `node_modules` are kept as they are.
 
-`install` runs npm, including the lifecycle scripts of the installed packages. Do not run it on untrusted input.
+`install` runs npm, including the lifecycle scripts of the installed packages. Do not run it on untrusted input; to install without running any scripts, add `-- --ignore-scripts`.
+
+### Options for npm
+
+`pici install react -- --ignore-scripts --omit=optional` runs `npm install` with pici's arguments followed by `--ignore-scripts --omit=optional`. Every argument after `--` must be an option: join values with `=` (`--omit=dev`, not `--omit dev`) and list packages before `--`. pici refuses, with `USAGE`, the npm options that would break its guarantees, in any spelling npm accepts (`-g`, `--no-save`, `--prefi=x`, `-gf`, `--tag=-g`):
+
+| Refused | Why |
+| --- | --- |
+| `--global`, `-g`, `--location` | npm would install the project globally |
+| `--prefix`, `-C` | npm would install another directory's packages |
+| `--workspace`, `-w`, `--workspaces`, `--include-workspace-root` | npm would install workspaces pici did not select |
+| `--save`, `-S` | npm would write a `package-lock.json`, which pici does not remove if there was none |
+| `--package-lock`, `--package-lock-only`, `--shrinkwrap` | npm would ignore the versions pici pins, or install nothing; use pici's `--no-lockfile` |
+| `--dry-run` | npm would install nothing; use pici's `--dry-run` before `--` |
+
+On Windows npm runs through `cmd.exe`, so arguments after `--` may only contain letters, digits and `@ + = : , . / \ _ ~ -`. Set other values in `.npmrc` or `npm_config_*` environment variables.
 
 ### JSON output
 
-Success. `install` returns `packages`, `skipped` and `lockfile`, `add` returns `file` and `added`, `restore` returns `restored`:
+Success. `install` returns `packages`, `skipped`, `lockfile` and `npmArgs` (the arguments after `--`, `[]` without), `add` returns `file` and `added`, `restore` returns `restored`:
 
 ```json
 {
@@ -40,7 +56,8 @@ Success. `install` returns `packages`, `skipped` and `lockfile`, `add` returns `
   "dryRun": false,
   "packages": [{ "name": "react", "version": "18.2.0" }],
   "skipped": [],
-  "lockfile": "package-lock.json"
+  "lockfile": "package-lock.json",
+  "npmArgs": ["--ignore-scripts"]
 }
 ```
 
@@ -61,7 +78,7 @@ Failure:
 
 | Code | What to do |
 | --- | --- |
-| `USAGE` | Fix the arguments (exit code 2) |
+| `USAGE` | Fix the arguments (exit code 2); also for refused npm options after `--` |
 | `FILE_NOT_FOUND` | Create the file or fix the path |
 | `INVALID_FILE` | Fix the JSON |
 | `INVALID_PACKAGE` | Fix the package name or version |

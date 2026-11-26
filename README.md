@@ -120,6 +120,26 @@ Versions come from your lock file when there is one, so installs are reproducibl
 - Packages already in `node_modules`, including links to workspace members, stay as they are, so pici can run several times in a row.
 - `workspace:`, `catalog:` and other versions npm does not understand are reported as errors.
 
+### Pass options to npm
+
+```bash
+pici install react -- --ignore-scripts         # Don't run lifecycle scripts
+pici install -- --omit=optional                 # From package.custom.json
+pici install react -- --registry=https://registry.example.com/
+```
+
+Everything after `--` goes to `npm install` unchanged, after pici's own arguments, so put pici's options such as `--json` and `--dry-run` before it. Only options are accepted: join values with `=` (`--omit=dev`) and list packages before `--`. A dry run shows the options without running npm.
+
+pici refuses the few npm options that would break its guarantees, in any spelling npm accepts:
+
+- `--global`, `--location`, `--prefix`: npm would install outside this project.
+- `--workspace`, `--workspaces`, `--include-workspace-root`: npm would install workspaces you did not select.
+- `--save`: npm would write a `package-lock.json`.
+- `--package-lock`, `--package-lock-only`, `--shrinkwrap`: npm would ignore the versions pici pins; use `--no-lockfile`.
+- `--dry-run`: use pici's own `--dry-run`.
+
+On Windows, npm runs through `cmd.exe`, so these options may only contain letters, digits and `@ + = : , . / \ _ ~ -`. Put other values in `.npmrc` or `npm_config_*` environment variables.
+
 ### Options
 
 | Option | Effect |
@@ -130,6 +150,7 @@ Versions come from your lock file when there is one, so installs are reproducibl
 | `--fields=<a,b>` | Dependency fields to read, in priority order |
 | `-h`, `--help` | Show help |
 | `-v`, `--version` | Show the version |
+| `-- <npm options>` | Pass the options that follow to npm (`install` only) |
 
 Exit codes: `0` success, `1` failure, `2` usage error. If npm fails, pici exits with npm's code; if interrupted, with 128 + the signal number.
 
