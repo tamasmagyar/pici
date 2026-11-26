@@ -259,6 +259,18 @@ describe('run: install', () => {
     expect(installed()).toEqual([]);
   });
 
+  it('passes credentials to npm but never shows them', async () => {
+    const token = '--//registry.example.com/:_authToken=s3cret';
+    const dry = await runJson('install', 'foo', '--dry-run', '--', token);
+    expect(dry.output.npmArgs).toEqual(['--//registry.example.com/:_authToken=***']);
+
+    const { code, output } = await runJson('install', 'foo', '--', token);
+    expect(code).toBe(0);
+    expect(output.npmArgs).toEqual(['--//registry.example.com/:_authToken=***']);
+    expect(context.project.npmCalls()[0].args).toContain(token);
+    expect([...context.stdout, ...context.stderr].join('\n')).not.toContain('s3cret');
+  });
+
   it("returns npm's exit code", async () => {
     process.env.FAKE_NPM_EXIT = '42';
     expect(await run(['install', 'foo', '--json'])).toBe(42);

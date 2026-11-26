@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { checkNpmArgs, windowsCommandLine } from './npm-args';
+import { checkNpmArgs, redactNpmArg, windowsCommandLine } from './npm-args';
 
 const usage = (message: string) =>
   expect.objectContaining({
@@ -150,5 +150,43 @@ describe('windowsCommandLine', () => {
 
   it.each(['a b', 'a&b', '%PATH%', ''])('refuses %j', arg => {
     expect(() => windowsCommandLine(['install', arg])).toThrow(usage('On Windows'));
+  });
+});
+
+describe('redactNpmArg', () => {
+  it.each([
+    ['--//registry.example.com/:_authToken=s3cret', '--//registry.example.com/:_authToken=***'],
+    ['--//host:8080/path/:_auth=dXNlcjpwYXNz', '--//host:8080/path/:_auth=***'],
+    ['--//host/:_password=cGFzcw==', '--//host/:_password=***'],
+    ['--_authToken=s3cret', '--_authToken=***'],
+    ['--otp=123456', '--otp=***'],
+    ['--key=-----BEGIN PRIVATE KEY-----', '--key=***'],
+    [
+      '--registry=https://user:s3cret@registry.example.com/',
+      '--registry=https://***@registry.example.com/',
+    ],
+    ['--proxy=http://user@proxy.example.com:8080', '--proxy=http://***@proxy.example.com:8080'],
+  ])('hides the credential in %s', (arg, shown) => {
+    expect(redactNpmArg(arg)).toBe(shown);
+    expect(redactNpmArg(arg)).not.toMatch(/s3cret|dXNlcjpwYXNz|cGFzcw|123456|PRIVATE|user/);
+  });
+
+  it.each([
+    '--ignore-scripts',
+    '--omit=optional',
+    '--registry=https://registry.example.com/',
+    '--@scope:registry=https://registry.example.com/@scope/',
+    '--keyfile=certs/client.key',
+    '--tag=-g',
+  ])('leaves %s as it is', arg => {
+    expect(redactNpmArg(arg)).toBe(arg);
+  });
+
+  it('hides credentials in refusal messages', () => {
+    expect(() => checkNpmArgs(['--//host/:_authToken=--global'])).toThrow(
+      expect.objectContaining({ message: expect.not.stringContaining("global'") })
+    );
+    expect(() => checkNpmArgs(['--//host/:_authToken=--global'])).toThrow(/_authToken=\*\*\*/);
+    expect(() => windowsCommandLine(['--//host/:_authToken=a&b'])).toThrow(/_authToken=\*\*\*/);
   });
 });

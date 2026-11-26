@@ -51,7 +51,7 @@ On Windows npm runs through `cmd.exe`, so arguments after `--` may only contain 
 
 ### JSON output
 
-Success. `install` returns `packages`, `skipped`, `lockfile` and `npmArgs` (the arguments after `--`, `[]` without), `add` returns `file` and `added`, `restore` returns `restored`:
+Success. `install` returns `packages`, `skipped`, `lockfile` and `npmArgs` (the arguments after `--`, `[]` without; credential values such as `--//host/:_authToken=…` and passwords in URLs are shown as `***`), `add` returns `file` and `added`, `restore` returns `restored`:
 
 ```json
 {

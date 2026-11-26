@@ -31,7 +31,7 @@ import { readInstalledPackages, type InstalledPackages } from './installed';
 import { displayPath, type Lockfile } from './lockfile';
 import { PiciError, errorMessage } from './errors';
 import { formatPackageSpec } from './package-spec';
-import { windowsCommandLine } from './npm-args';
+import { redactNpmArgs, windowsCommandLine } from './npm-args';
 import { findWorkspace, type Workspace } from './workspace';
 import type { PackageJson, PackageSpec } from './types';
 import { readRegistrySettings, type RegistrySettings } from './yarnrc';
@@ -378,7 +378,7 @@ export async function installPackages(
     }
     logInfo(`Installing packages (${packages.map(formatPackageSpec).join(', ')}) using npm...`);
     if (options.npmArgs && options.npmArgs.length > 0) {
-      logInfo(`Passing to npm: ${options.npmArgs.join(' ')}`);
+      logInfo(`Passing to npm: ${redactNpmArgs(options.npmArgs).join(' ')}`);
     }
     if (workspace.member) {
       logInfo(`Installing into the workspace root at ${displayPath(workspace.root)}`);

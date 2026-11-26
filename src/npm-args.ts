@@ -74,20 +74,39 @@ function refusal(name: string): string | undefined {
   )?.reason;
 }
 
+/** npm options whose values are credentials, as in --//registry.example.com/:_authToken=… */
+const SECRET_OPTION = /^(?:_auth|_authtoken|_password|password|token|otp|key)$/i;
+
+/**
+ * The argument as it may be shown in logs, messages and --json output: the values of
+ * credential options, and passwords in URLs, become `***`.
+ */
+export function redactNpmArg(arg: string): string {
+  const shown = arg.replace(/([a-z][\w+.-]*:\/\/)[^/@\s]+@/gi, '$1***@');
+  const option = /^(-+([^=]*)=)/.exec(shown);
+  if (!option) {
+    return shown;
+  }
+  const name = option[2].slice(option[2].lastIndexOf(':') + 1);
+  return SECRET_OPTION.test(name) ? `${option[1]}***` : shown;
+}
+
+export const redactNpmArgs = (args: readonly string[]): string[] => args.map(redactNpmArg);
+
 function checkOption(option: string, arg: string): void {
   if (/^-{2,}$/.test(option)) {
-    throw usageError(`'--' can only be given once: '${arg}'.`);
+    throw usageError(`'--' can only be given once: '${redactNpmArg(arg)}'.`);
   }
   if (!/^-+[^-=]/.test(option)) {
     throw usageError(
-      `Only options can be passed to npm, such as --omit=dev, not '${arg}'. ` +
+      `Only options can be passed to npm, such as --omit=dev, not '${redactNpmArg(arg)}'. ` +
         "Join values with '=' and list packages before '--'."
     );
   }
   const [name, ...rest] = option.replace(/^-+/, '').split('=');
   const reason = refusal(name);
   if (reason) {
-    throw usageError(`Cannot pass '${arg}' to npm: ${reason}.`);
+    throw usageError(`Cannot pass '${redactNpmArg(arg)}' to npm: ${reason}.`);
   }
   // nopt reads a value that looks like an option, as in --tag=-g, as that option.
   const value = rest.join('=');
@@ -120,7 +139,7 @@ export function windowsCommandLine(args: readonly string[]): string {
   for (const arg of args) {
     if (!WINDOWS_SAFE.test(arg)) {
       throw usageError(
-        `On Windows, npm arguments can only contain ${WINDOWS_SAFE_LIST}, not '${arg}'. ` +
+        `On Windows, npm arguments can only contain ${WINDOWS_SAFE_LIST}, not '${redactNpmArg(arg)}'. ` +
           'Set other values in .npmrc or npm_config_* environment variables.'
       );
     }

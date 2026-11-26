@@ -9,7 +9,7 @@ import { readJsonFile } from './file-utils';
 import { logInfo, logSuccess, logError, logWarn, setStderrOnly } from './logger';
 import { PiciError, usageError, errorMessage, EXIT_FAILURE } from './errors';
 import { formatPackageSpec } from './package-spec';
-import { checkNpmArgs } from './npm-args';
+import { checkNpmArgs, redactNpmArgs } from './npm-args';
 import type { Workspace } from './workspace';
 import type { PackageSpec } from './types';
 
@@ -196,7 +196,7 @@ async function resolveAndInstall(args: ParsedArgs, workspace: Workspace): Promis
   } else if (args.dryRun) {
     logInfo(`Would install: ${packages.map(formatPackageSpec).join(', ')}`);
     if (args.npmArgs.length > 0) {
-      logInfo(`Would pass to npm: ${args.npmArgs.join(' ')}`);
+      logInfo(`Would pass to npm: ${redactNpmArgs(args.npmArgs).join(' ')}`);
     }
   } else {
     await installPackages(packages, {
@@ -212,7 +212,7 @@ async function resolveAndInstall(args: ParsedArgs, workspace: Workspace): Promis
     packages,
     skipped,
     lockfile: lockfile ? displayPath(lockfile.path) : null,
-    npmArgs: args.npmArgs,
+    npmArgs: redactNpmArgs(args.npmArgs),
   };
 }
 

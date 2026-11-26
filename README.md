@@ -133,6 +133,8 @@ pici install react -- --registry=https://registry.example.com/
 
 Everything after `--` goes to `npm install` unchanged, after pici's own arguments, so put pici's options such as `--json` and `--dry-run` before it. Only options are accepted: join values with `=` (`--omit=dev`) and list packages before `--`. A dry run shows the options without running npm.
 
+Credentials in these options, such as `--//registry.example.com/:_authToken=…` or a password in a URL, reach npm unchanged but are shown as `***` in pici's logs, messages and `--json` output.
+
 pici refuses the few npm options that would break its guarantees, in any spelling npm accepts:
 
 - `--global`, `--location`, `--prefix`: npm would install outside this project.
